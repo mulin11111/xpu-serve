@@ -1,6 +1,6 @@
 # Kernel Lab — Track A (`sycl-bench`) Leaderboard
 
-- **Generated**: 2026-12-12T16:38:33 | **Target**: `Intel Arc Pro B60` (`arc-pro-b60`)
+- **Generated**: 2026-12-12T19:19:52 | **Target**: `Intel Arc Pro B60` (`arc-pro-b60`)
 - **Deterministic SOTA-Normalized Scoring**: Recomputed from immutable raw `gmean_us` in `runs_summary.json` against each kernel's current 100-pt ceiling `T_best = min(ref_tuned, fastest valid Track A run)`.
   - Fail compile/correctness: `0.00`
   - Pass correctness, slower than `ref_naive`: `10 + 10 * (T_naive / T_cand)` → `(10, 20)`
@@ -25,16 +25,16 @@
 | `k12_moe_grouped_gemm` | L3 | TFLOPS | 59221.99 us (0.2) | 1002.22 us (10.7) | 467.65 us (22.9) | **1002.22 us** (10.7) | [`anthropic/claude-opus-5-5:medium` (TB, 455.82 us)](champions/k12_moe_grouped_gemm/best_candidate.cpp) |
 | `k13_w4a8_gemm` | L3 | TOPS | 108526.30 us (0.2) | 1719.30 us (16.1) | 450.39 us (61.3) | **1719.30 us** (16.1) | [`anthropic/claude-sonnet-5-5:high` (TA, 4427.10 us)](champions/k13_w4a8_gemm/best_candidate.cpp) |
 | `k14_gated_residual_write_norm` | L3 | GB/s | 614.42 us (216.7) | 338.67 us (393.1) | 341.00 us (390.4) | **338.67 us** (393.1) | [`anthropic/claude-sonnet-5-5:high` (TA, 341.58 us)](champions/k14_gated_residual_write_norm/best_candidate.cpp) |
-| `k15_mqa_attention_d256` | L3 | TFLOPS | 42854.38 us (0.0) | 704.53 us (1.9) | 68.66 us (20.0) | **704.53 us** (1.9) | [`github-copilot/gemini-4-neon:high` (TB, 71.86 us)](champions/k15_mqa_attention_d256/best_candidate.cpp) |
+| `k15_mqa_attention_d256` | L3 | TFLOPS | 42847.29 us (0.0) | 703.82 us (1.9) | 67.37 us (20.4) | **703.82 us** (1.9) | [`github-copilot/gemini-4-neon:high` (TB, 71.86 us)](champions/k15_mqa_attention_d256/best_candidate.cpp) |
 | `k16_fused_fp16_geglu_gemm` | L2 | TFLOPS | 160231.96 us (0.1) | 3588.17 us (3.5) | 323.65 us (38.6) | **3588.17 us** (3.5) | [`anthropic/claude-sonnet-5-5:high` (TB, 422.49 us)](champions/k16_fused_fp16_geglu_gemm/best_candidate.cpp) |
 | `k17_block_attention_d72` | L2 | TFLOPS | 9158.58 us (0.1) | 3037.73 us (0.4) | 65.07 us (19.0) | **3037.73 us** (0.4) | [`anthropic/claude-sonnet-5-5:high` (TB, 112.10 us)](champions/k17_block_attention_d72/best_candidate.cpp) |
 | `k18_adarmsnorm_gated_residual` | L1 | GB/s | 1222.00 us (11.5) | 32.96 us (425.6) | 32.37 us (433.4) | **32.96 us** (425.6) | [`anthropic/claude-sonnet-5-5:high` (TB, 31.67 us)](champions/k18_adarmsnorm_gated_residual/best_candidate.cpp) |
 | `k19_flash256_attention` | L3 | TFLOPS | 237481.58 us (0.1) | 21637.43 us (1.6) | 895.58 us (39.5) | **21637.43 us** (1.6) | [`openai/gpt-6.3-astra:high` (TB, 904.84 us)](champions/k19_flash256_attention/best_candidate.cpp) |
 | `k20_paged_attention_d256` | L3 | GB/s | 24408.93 us (2.4) | 1910.69 us (30.8) | 190.43 us (309.3) | **1910.69 us** (30.8) | — |
 | `k21_gdn_scan` | L3 | GB/s | 53276.92 us (1.3) | 11455.48 us (6.2) | 812.81 us (87.1) | **11455.48 us** (6.2) | — |
-| `k22_dflash_selector` | L2 | GB/s | 89.42 us (13.3) | 21.25 us (55.8) | 29.28 us (40.5) | **21.25 us** (55.8) | — |
+| `k22_dflash_selector` | L2 | GB/s | 89.42 us (13.3) | 21.25 us (55.8) | 29.28 us (40.5) | **21.25 us** (55.8) | [`opencode-go/qwen4-max:max` (TB, 34.29 us)](champions/k22_dflash_selector/best_candidate.cpp) |
 | `k23_xmx_gemv_verify` | L3 | GB/s | 1906.50 us (7.2) | 520.10 us (26.5) | 49.75 us (277.4) | **520.10 us** (26.5) | — |
-| `k24_two_stage_head` | L3 | GB/s | 2997.34 us (106.9) | 1124.33 us (285.0) | 903.41 us (354.7) | **1124.33 us** (285.0) | [`openai/gpt-6.3-astra:high` (TB, 471.30 us)](champions/k24_two_stage_head/best_candidate.cpp) |
+| `k24_two_stage_head` | L3 | GB/s | 2997.34 us (106.9) | 1124.33 us (285.0) | 903.41 us (354.7) | **1124.33 us** (285.0) | — |
 
 ## Model Summary (Track A — Latest Run per Kernel)
 
@@ -228,11 +228,11 @@
 </details>
 
 <details>
-<summary><strong><code>k15_mqa_attention_d256</code></strong> (L3 — Split-KV Multi-Query Attention (D=256, pi0.5 VLM & Action Expert)) · 1 model(s) · Ceiling: <code>704.53 us</code> (<code>1.9 TFLOPS</code>) · Leader: <code>anthropic/claude-sonnet-5-5:high</code> (<b>89.87</b>)</summary>
+<summary><strong><code>k15_mqa_attention_d256</code></strong> (L3 — Split-KV Multi-Query Attention (D=256, pi0.5 VLM & Action Expert)) · 1 model(s) · Ceiling: <code>703.82 us</code> (<code>1.9 TFLOPS</code>) · Leader: <code>anthropic/claude-sonnet-5-5:high</code> (<b>89.86</b>)</summary>
 
 | Rank | Model | Attempts | Status | gmean (us) | Throughput (TFLOPS) | vs Naive | vs Ref | Anchor Score | SOTA Score |
 |---:|---|:---:|:---:|---:|---:|---:|---:|---:|---:|
-| 1 | `anthropic/claude-sonnet-5-5:high` | 1/2 | PASS | 1184.96 | 1.2 | 36.17x | 59.5% | 89.87 | **89.87** |
+| 1 | `anthropic/claude-sonnet-5-5:high` | 1/2 | PASS | 1184.96 | 1.2 | 36.16x | 59.4% | 89.86 | **89.86** |
 
 </details>
 
@@ -334,4 +334,5 @@
 | `k24_two_stage_head` | — | `openai/gpt-6.3-astra:high` | `ref` | 5 | R1:853.8us → R2:850.6us → R3:790.5us → R4:747.8us → R5:471.3us | **471.30** | 679.9 GB/s | **YES!** |
 | `k24_two_stage_head` | — | `github-copilot/gemini-4-neon:low` | `ref` | 8 | R1:7575.0us → R2:7521.3us → R3:1203.1us → R4:3037.1us → R5:1046.9us → R6:1164.8us → R7:1167.9us → R8:1156.7us | **1046.94** | 306.0 GB/s | **YES!** |
 | `k19_flash256_attention` | — | `deepseek/deepseek-flash:max` | `xpu-serve` | 20 | R1:FAIL → R2:FAIL → R3:9730.2us → R4:FAIL → R5:FAIL → R6:FAIL → R7:3916.5us → R8:2850.2us → R9:FAIL → R10:FAIL → R11:FAIL → R12:2057.5us → R13:23141.9us → R14:FAIL → R15:1669.9us → R16:FAIL → R17:1361.4us → R18:FAIL → R19:1200.6us → R20:FAIL | **1200.61** | 29.4 TFLOPS | no |
+| `k22_dflash_selector` | — | `opencode-go/qwen4-max:max` | `ref` | 3 | R1:FAIL → R2:FAIL → R3:34.3us | **34.29** | 34.6 GB/s | no |
 

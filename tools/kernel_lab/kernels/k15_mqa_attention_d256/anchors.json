@@ -3,18 +3,18 @@
   "level": 3,
   "metric_kind": "tflops",
   "metric_unit": "TFLOPS",
-  "host": "b60-dgpu",
-  "calibrated_at": "2026-12-12T06:08:20",
+  "device_profile": "arc-pro-b60",
+  "calibrated_at": "2026-12-12T18:40:43",
   "device": "Intel(R) Arc(TM) Pro B60 Graphics",
-  "naive_gmean_us": 42854.375,
-  "tuned_gmean_us": 704.529,
+  "naive_gmean_us": 42847.288,
+  "tuned_gmean_us": 703.815,
   "naive_gmean_throughput": 0.03,
   "tuned_gmean_throughput": 1.95,
   "naive_gmean_gbs": 0.0,
   "tuned_gmean_gbs": 0.0,
-  "naive_max_jitter_pct": 1.07,
-  "tuned_max_jitter_pct": 8.97,
-  "tuned_speedup_vs_naive": 60.83,
+  "naive_max_jitter_pct": 1.28,
+  "tuned_max_jitter_pct": 5.08,
+  "tuned_speedup_vs_naive": 60.88,
   "naive": {
     "device": "Intel(R) Arc(TM) Pro B60 Graphics",
     "metric_kind": "tflops",
@@ -69,8 +69,8 @@
         "max_rel": 0.0007,
         "bad_count": 0,
         "fail_msg": "",
-        "us": 34161.7072,
-        "jitter_pct": 0.0105,
+        "us": 34151.3821,
+        "jitter_pct": 0.0575,
         "throughput": 0.0117
       },
       {
@@ -82,8 +82,8 @@
         "max_rel": 0.006,
         "bad_count": 0,
         "fail_msg": "",
-        "us": 25222.6016,
-        "jitter_pct": 0.0089,
+        "us": 25217.3584,
+        "jitter_pct": 0.0335,
         "throughput": 0.0117
       },
       {
@@ -95,8 +95,8 @@
         "max_rel": 0.0029,
         "bad_count": 0,
         "fail_msg": "",
-        "us": 43105.3689,
-        "jitter_pct": 0.1524,
+        "us": 43085.6979,
+        "jitter_pct": 0.1494,
         "throughput": 0.0117
       },
       {
@@ -108,8 +108,8 @@
         "max_rel": 0.0059,
         "bad_count": 0,
         "fail_msg": "",
-        "us": 51384.1797,
-        "jitter_pct": 1.069,
+        "us": 51388.2937,
+        "jitter_pct": 1.2824,
         "throughput": 0.1373
       },
       {
@@ -121,8 +121,8 @@
         "max_rel": 0.0045,
         "bad_count": 0,
         "fail_msg": "",
-        "us": 75733.0724,
-        "jitter_pct": 1.0101,
+        "us": 75737.5912,
+        "jitter_pct": 0.986,
         "throughput": 0.1516
       }
     ],
@@ -183,9 +183,9 @@
         "max_rel": 0.0011,
         "bad_count": 0,
         "fail_msg": "",
-        "us": 236.8245,
-        "jitter_pct": 8.9716,
-        "throughput": 1.6915
+        "us": 236.3008,
+        "jitter_pct": 2.0079,
+        "throughput": 1.6952
       },
       {
         "tag": "pi05_expert_2cam",
@@ -196,8 +196,8 @@
         "max_rel": 0.0064,
         "bad_count": 0,
         "fail_msg": "",
-        "us": 176.4747,
-        "jitter_pct": 2.7493,
+        "us": 176.4744,
+        "jitter_pct": 2.5207,
         "throughput": 1.6758
       },
       {
@@ -209,9 +209,9 @@
         "max_rel": 0.0092,
         "bad_count": 0,
         "fail_msg": "",
-        "us": 296.9218,
-        "jitter_pct": 3.0295,
-        "throughput": 1.7023
+        "us": 296.1661,
+        "jitter_pct": 5.0791,
+        "throughput": 1.7066
       },
       {
         "tag": "pi05_vlm_prefix_3cam",
@@ -222,9 +222,9 @@
         "max_rel": 0.0029,
         "bad_count": 0,
         "fail_msg": "",
-        "us": 3028.3353,
-        "jitter_pct": 0.0745,
-        "throughput": 2.3296
+        "us": 3026.2027,
+        "jitter_pct": 0.122,
+        "throughput": 2.3312
       },
       {
         "tag": "pi05_vlm_prefix_4cam",
@@ -235,17 +235,17 @@
         "max_rel": 0.0057,
         "bad_count": 0,
         "fail_msg": "",
-        "us": 4618.9015,
-        "jitter_pct": 6.3814,
-        "throughput": 2.4863
+        "us": 4620.7458,
+        "jitter_pct": 0.1375,
+        "throughput": 2.4853
       }
     ],
     "stage": "done",
     "compile_ok": true
   },
-  "xpu_serve_gmean_us": 68.66,
-  "xpu_serve_gmean_throughput": 19.97,
-  "xpu_serve_max_jitter_pct": 8.52,
+  "xpu_serve_gmean_us": 67.372,
+  "xpu_serve_gmean_throughput": 20.36,
+  "xpu_serve_max_jitter_pct": 5.09,
   "xpu_serve": {
     "device": "Intel(R) Arc(TM) Pro B60 Graphics",
     "metric_kind": "tflops",
@@ -300,9 +300,9 @@
         "max_rel": 1.0433,
         "bad_count": 0,
         "fail_msg": "",
-        "us": 28.2441,
-        "jitter_pct": 8.5232,
-        "throughput": 14.1831
+        "us": 29.2421,
+        "jitter_pct": 4.6612,
+        "throughput": 13.6991
       },
       {
         "tag": "pi05_expert_2cam",
@@ -310,12 +310,12 @@
         "timed": true,
         "ok": true,
         "max_abs": 0.0,
-        "max_rel": 6.129,
+        "max_rel": 6.1289,
         "bad_count": 0,
         "fail_msg": "",
-        "us": 27.4617,
-        "jitter_pct": 4.7946,
-        "throughput": 10.7689
+        "us": 26.3279,
+        "jitter_pct": 1.8708,
+        "throughput": 11.2326
       },
       {
         "tag": "pi05_expert_4cam",
@@ -323,12 +323,12 @@
         "timed": true,
         "ok": true,
         "max_abs": 0.0,
-        "max_rel": 4.0523,
+        "max_rel": 4.0512,
         "bad_count": 0,
         "fail_msg": "",
-        "us": 29.4702,
-        "jitter_pct": 1.9232,
-        "throughput": 17.1511
+        "us": 29.5238,
+        "jitter_pct": 1.9481,
+        "throughput": 17.1199
       },
       {
         "tag": "pi05_vlm_prefix_3cam",
@@ -339,9 +339,9 @@
         "max_rel": 3.9156,
         "bad_count": 0,
         "fail_msg": "",
-        "us": 196.6961,
-        "jitter_pct": 0.5479,
-        "throughput": 35.8666
+        "us": 195.8621,
+        "jitter_pct": 5.0888,
+        "throughput": 36.0193
       },
       {
         "tag": "pi05_vlm_prefix_4cam",
@@ -352,9 +352,9 @@
         "max_rel": 1.431,
         "bad_count": 0,
         "fail_msg": "",
-        "us": 339.3814,
-        "jitter_pct": 2.3548,
-        "throughput": 33.838
+        "us": 311.7878,
+        "jitter_pct": 4.4001,
+        "throughput": 36.8328
       }
     ],
     "stage": "done",

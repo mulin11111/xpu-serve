@@ -731,42 +731,12 @@ XS_TEST_MODEL_DIR=~/models/gemma-4-E2B-it XS_PARITY_BACKEND=sycl XS_PARITY_DEVIC
 
 ## Credits
 
-- [Xenithium](https://github.com/Niluthon/Xenithium) (Copyright 2026 Niluthon, Apache License 2.0), commit ab8e45b:
-  the attention on the matrix engines at head_dim 256 is adapted from it, decode
-  (`src/backend/sycl/attention/sycl_paged_attention.cpp`) from its grouped GQA decode kernel and its merge
-  (`gqa_seg.hpp`, `gqa.cpp`) and prefill (`src/backend/sycl/attention/sycl_flash256_attention.cpp`) from its flash
-  body (`gqa_fa.cpp`); so is Qwen4's gated residual as a few fused kernels a branch
-  (`src/backend/sycl/residual/sycl_gated_residual.cpp`), from its hyper-connection mixer (`hc_fused.cpp`, `hc.cpp`);
-  and a mixture-of-experts block of a softmax router and a shared expert as a few launches
-  (`src/backend/sycl/moe/sycl_moe_block.cpp`), from its decode MoE block (`moe.cpp`), the shared expert run as one
-  more expert and the prefill GEMMs' order kept between them after its prefill block (`moe_rows.cpp`,
-  `moe_rows_gu.cpp`); and the quantized GEMV on the matrix engines for 1 to 32 rows with a gated MLP's gate and up in
-  one launch (`src/backend/sycl/gemm/sycl_xmx_gemv.cpp`, `sycl_xmx_gemv_kernel.h`), from its decode W4 GEMM
-  (`w4a16_gemm.cpp`, `w4a16_c32.hpp`) and its gate | up GEMM with SwiGLU in the epilogue (`mlp.cpp`); and the Gated
-  DeltaNet prefill: the conv with the q / k norms in one launch (`src/backend/sycl/linear_attention/sycl_gdn_prep.cpp`,
-  from `gdn_rows.cpp`) and the chunked scan over 64-row chunks (`sycl_gdn_scan.cpp`, from `gdn_scan.cpp`), and the
-  idea of its decode core's pending log (a speculative step's kept rows run at the next step). The adapted files keep
-  the Apache License 2.0; `third_party/xenithium/` holds its `LICENSE`, `NOTICE` and the list of what was adapted and
-  changed. On one Arc Pro B60 they took Qwen4-35B-A3B's prefill up 43 to 56 % and its decode 12 to 21 % (MTP
-  included), Qwen3.5-4B's prefill 19 to 38 % and decode 9 to 21 %, and Qwen3.8-27B Q8_0's prefill on two cards 10 to
-  21 % (docs/decisions/0047). Two ideas of its host side followed, with no code taken: a step's table rows read on
-  one thread (its PLE table reader) and a step's inputs and outputs through pinned host memory: Qwen4-35B-A3B's
-  decode up another 16 to 22 % (27 % with MTP), Qwen3.5-4B's 5 to 6 % (docs/decisions/0047, round 2). Then two
-  ideas of its native sparse attention, again with no code taken: every group scored for a few queries, then a
-  work-group a row selecting over the groups above a floor (its `qsa.cpp` score and `topk_wg.hpp` select), here over
-  our exact selection's intervals, and short runs of a query's keys a work-group: Qwen4-35B-A3B's decode past 2,051
-  tokens up 4 to 8 % (10 % with MTP). Then its GDN decode core: a Gated DeltaNet layer's short step in one launch
-  (`src/backend/sycl/linear_attention/sycl_gdn_core.cpp`, from `gdn_core.hpp`), with the idea of its residual add and
-  RMSNorm in one launch: decode up 4 to 5 % for Qwen4-35B-A3B and Qwen3.5-4B, 1 % for Qwen3.8-27B on two cards.
-  Then two ideas of its head, with no code taken: a sampled row's candidates and sums on the card in place of the row
-  (its `head_cand_tiles` and `logprob_stats`), so a sampled token costs about a greedy one, and a q8 head's argmax
-  through its q4 copy with the best columns rescored (its `int4-rescore` head), here with a certificate that keeps
-  the q8 head's pick; a single-launch block-drafter selector; and keeping an MTP drafter's hidden rows on the device
-  (docs/decisions/0047, round 2). Across rounds 1 and 2 on the Arc Pro B60, Qwen4-35B-A3B q4 prefill rose 46 to 64 %
-  and decode 42 to 60 % (104.5 tok/s plain, 141.2 with MTP k = 2, 103.9 sampled at T = 1), Qwen4 q8 on two cards rose
-  58 to 67 % (106.8 with MTP), Qwen3.5-4B q4 decode rose 22 to 39 %, and Qwen3.8-27B Q8_0 with DFlash 2 rose 18 to
-  25 %.
-- The vendored libraries in `third_party/` and their licences: `third_party/README.md`.
+- [Xenithium](https://github.com/Niluthon/Xenithium) (Copyright 2026 Niluthon, Apache License 2.0, commit `ab8e45b`):
+  several SYCL Xe2 kernels (head_dim-256 attention, gated residual, MoE block, XMX quantized GEMV, and Gated DeltaNet)
+  are adapted from it, and several host/sampling/head ideas drew inspiration from it. Adapted files retain the Apache
+  License 2.0; see `third_party/xenithium/` for `LICENSE`, `NOTICE`, and the full list of adapted files, and
+  [docs/decisions/0047](docs/decisions/0047-xenithium-kernels.md) for benchmark details.
+- Vendored libraries and their licenses: `third_party/README.md`.
 
 ## More
 

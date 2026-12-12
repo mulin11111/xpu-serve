@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-12T16:38:33",
+  "generated_at": "2026-12-12T19:19:52",
   "device_profile": "arc-pro-b60",
   "scoring_formula": "0=fail; >naive: 10+10*(naive/cand); <=naive: 20+80*ln(naive/cand)/ln(naive/best)",
   "ceilings": {
@@ -116,12 +116,12 @@
       "xpu_serve_throughput": 390.44
     },
     "k15_mqa_attention_d256": {
-      "best_us": 704.529,
+      "best_us": 703.815,
       "best_throughput": 1.95,
       "best_source": "ref_tuned",
-      "ref_tuned_us": 704.529,
-      "xpu_serve_us": 68.66,
-      "xpu_serve_throughput": 19.97
+      "ref_tuned_us": 703.815,
+      "xpu_serve_us": 67.372,
+      "xpu_serve_throughput": 20.36
     },
     "k16_fused_fp16_geglu_gemm": {
       "best_us": 3588.171,
@@ -634,11 +634,11 @@
           "gmean_us": 1184.956,
           "gmean_throughput": 1.16,
           "metric_unit": "TFLOPS",
-          "speedup_vs_naive": 36.17,
-          "ratio_vs_ref": 0.595,
-          "ratio_vs_xpu_serve": 0.058,
-          "anchor_score": 89.87,
-          "sota_score": 89.87,
+          "speedup_vs_naive": 36.16,
+          "ratio_vs_ref": 0.594,
+          "ratio_vs_xpu_serve": 0.057,
+          "anchor_score": 89.86,
+          "sota_score": 89.86,
           "beats_ref": false,
           "beats_xpu_serve": false,
           "cost": 0.08393049999999999
@@ -2874,11 +2874,11 @@
       "gmean_us": 1184.956,
       "gmean_throughput": 1.16,
       "metric_unit": "TFLOPS",
-      "speedup_vs_naive": 36.17,
-      "ratio_vs_ref": 0.595,
-      "ratio_vs_xpu_serve": 0.058,
-      "anchor_score": 89.87,
-      "sota_score": 89.87,
+      "speedup_vs_naive": 36.16,
+      "ratio_vs_ref": 0.594,
+      "ratio_vs_xpu_serve": 0.057,
+      "anchor_score": 89.86,
+      "sota_score": 89.86,
       "beats_ref": false,
       "beats_xpu_serve": false,
       "cost": 0.08393049999999999
