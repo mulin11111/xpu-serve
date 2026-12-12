@@ -1754,5 +1754,241 @@
         "error_short": "6 shape(s) failed: edge_odd_fp16_g4 (Mismatch in Out at idx=0 (got=0, ref=0.14824))"
       }
     ]
+  },
+  {
+    "run_id": "tb_k22_dflash_selector_opencode-go-qwen4-max-max_20261212-184856",
+    "slot": "",
+    "timestamp": "2026-12-12T19:02:44",
+    "kernel": "k22_dflash_selector",
+    "model": "opencode-go/qwen4-max:max",
+    "seed_from": "ref",
+    "xmx_header": true,
+    "rounds": 3,
+    "best_round": 3,
+    "best_gmean_us": 34.291,
+    "best_throughput": 34.58,
+    "ratio_vs_ref": 0.62,
+    "ratio_vs_xpu_serve": 0.854,
+    "is_port_candidate": false,
+    "promoted_champion": true,
+    "cost": 0.3438,
+    "round_trajectory": [
+      {
+        "round": 1,
+        "compile_ok": true,
+        "all_correct": false,
+        "gmean_us": 0.0,
+        "throughput": 0.0,
+        "tokens": {
+          "input": 6,
+          "output": 21948,
+          "reasoning": 0,
+          "cacheRead": 0,
+          "total": 25671,
+          "cost": 0.1057
+        },
+        "error_short": "1 shape(s) failed: edge_n3_k5_r96 (Mismatch in scores at idx=0 (got=0.366646, ref=0.39662))"
+      },
+      {
+        "round": 2,
+        "compile_ok": false,
+        "all_correct": false,
+        "gmean_us": 0.0,
+        "throughput": 0.0,
+        "tokens": {
+          "input": 6,
+          "output": 22613,
+          "reasoning": 0,
+          "cacheRead": 0,
+          "total": 30913,
+          "cost": 0.1173
+        },
+        "error_short": "External evaluator produced no JSON (exit=4):"
+      },
+      {
+        "round": 3,
+        "compile_ok": true,
+        "all_correct": true,
+        "gmean_us": 34.291,
+        "throughput": 34.58,
+        "tokens": {
+          "input": 6,
+          "output": 22862,
+          "reasoning": 0,
+          "cacheRead": 0,
+          "total": 32405,
+          "cost": 0.1208
+        },
+        "error_short": ""
+      }
+    ]
+  },
+  {
+    "run_id": "tb_k22_dflash_selector_github-copilot-gemini-4-neon-high_20261212-190314",
+    "slot": "",
+    "timestamp": "2026-12-12T19:44:15",
+    "kernel": "k22_dflash_selector",
+    "model": "github-copilot/gemini-4-neon:high",
+    "seed_from": "ref",
+    "xmx_header": true,
+    "rounds": 5,
+    "best_round": 3,
+    "best_gmean_us": 6.679,
+    "best_throughput": 177.56,
+    "ratio_vs_ref": 3.182,
+    "ratio_vs_xpu_serve": 4.383,
+    "is_port_candidate": true,
+    "promoted_champion": true,
+    "cost": 4.6665,
+    "round_trajectory": [
+      {
+        "round": 1,
+        "compile_ok": true,
+        "all_correct": true,
+        "gmean_us": 11.275,
+        "throughput": 105.18,
+        "tokens": {
+          "input": 4146,
+          "output": 51273,
+          "reasoning": 44826,
+          "cacheRead": 0,
+          "total": 55419,
+          "cost": 0.7815
+        },
+        "error_short": ""
+      },
+      {
+        "round": 2,
+        "compile_ok": true,
+        "all_correct": true,
+        "gmean_us": 14.413,
+        "throughput": 82.28,
+        "tokens": {
+          "input": 9947,
+          "output": 60931,
+          "reasoning": 52031,
+          "cacheRead": 0,
+          "total": 70878,
+          "cost": 0.9438
+        },
+        "error_short": ""
+      },
+      {
+        "round": 3,
+        "compile_ok": true,
+        "all_correct": true,
+        "gmean_us": 6.679,
+        "throughput": 177.56,
+        "tokens": {
+          "input": 9977,
+          "output": 59157,
+          "reasoning": 52841,
+          "cacheRead": 0,
+          "total": 69134,
+          "cost": 0.9173
+        },
+        "error_short": ""
+      },
+      {
+        "round": 4,
+        "compile_ok": false,
+        "all_correct": false,
+        "gmean_us": 0.0,
+        "throughput": 0.0,
+        "tokens": {
+          "input": 9877,
+          "output": 65536,
+          "reasoning": 60489,
+          "cacheRead": 0,
+          "total": 75413,
+          "cost": 1.0127
+        },
+        "error_short": "No <code>...</code> block found in model response."
+      },
+      {
+        "round": 5,
+        "compile_ok": false,
+        "all_correct": false,
+        "gmean_us": 0.0,
+        "throughput": 0.0,
+        "tokens": {
+          "input": 9377,
+          "output": 65536,
+          "reasoning": 62183,
+          "cacheRead": 0,
+          "total": 74913,
+          "cost": 1.0112
+        },
+        "error_short": "No <code>...</code> block found in model response."
+      }
+    ]
+  },
+  {
+    "run_id": "tb_k22_dflash_selector_openai-gpt-6.3-astra-high_20261212-194446",
+    "slot": "",
+    "timestamp": "2026-12-12T19:59:30",
+    "kernel": "k22_dflash_selector",
+    "model": "openai/gpt-6.3-astra:high",
+    "seed_from": "ref",
+    "xmx_header": true,
+    "rounds": 3,
+    "best_round": 1,
+    "best_gmean_us": 7.163,
+    "best_throughput": 165.56,
+    "ratio_vs_ref": 2.967,
+    "ratio_vs_xpu_serve": 4.087,
+    "is_port_candidate": true,
+    "promoted_champion": false,
+    "cost": 1.5154,
+    "round_trajectory": [
+      {
+        "round": 1,
+        "compile_ok": true,
+        "all_correct": true,
+        "gmean_us": 7.163,
+        "throughput": 165.56,
+        "tokens": {
+          "input": 3441,
+          "output": 11176,
+          "reasoning": 7468,
+          "cacheRead": 0,
+          "total": 14617,
+          "cost": 0.4746
+        },
+        "error_short": ""
+      },
+      {
+        "round": 2,
+        "compile_ok": true,
+        "all_correct": true,
+        "gmean_us": 8.197,
+        "throughput": 144.68,
+        "tokens": {
+          "input": 6566,
+          "output": 11959,
+          "reasoning": 6144,
+          "cacheRead": 0,
+          "total": 18525,
+          "cost": 0.5309
+        },
+        "error_short": ""
+      },
+      {
+        "round": 3,
+        "compile_ok": true,
+        "all_correct": true,
+        "gmean_us": 8.538,
+        "throughput": 138.89,
+        "tokens": {
+          "input": 6592,
+          "output": 11429,
+          "reasoning": 5198,
+          "cacheRead": 0,
+          "total": 18021,
+          "cost": 0.5099
+        },
+        "error_short": ""
+      }
+    ]
   }
 ]

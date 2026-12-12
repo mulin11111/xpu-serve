@@ -1,0 +1,210 @@
+{
+  "kernel": "k22_dflash_selector",
+  "track": "B",
+  "run_id": "tb_k22_dflash_selector_github-copilot-gemini-4-neon-high_20261212-190314",
+  "model": "github-copilot/gemini-4-neon:high",
+  "timestamp": "2026-12-12T19:44:15",
+  "gmean_us": 6.679,
+  "eval": {
+    "device": "Intel(R) Arc(TM) Pro B60 Graphics",
+    "stage": "done",
+    "compile_ok": true,
+    "all_correct": true,
+    "shapes": [
+      {
+        "tag": "edge_n3_k5_r96",
+        "desc": "n=3,k=5,r=96,V=512",
+        "timed": false,
+        "ok": true,
+        "max_abs": 0.0001,
+        "max_rel": 0.0034,
+        "bad_count": 0,
+        "fail_msg": "",
+        "us": 0.0,
+        "jitter_pct": 0.0,
+        "throughput": 0.0,
+        "effective_gbs": 0.0
+      },
+      {
+        "tag": "edge_n7_k9_r160",
+        "desc": "n=7,k=9,r=160,V=1024",
+        "timed": false,
+        "ok": true,
+        "max_abs": 0.0002,
+        "max_rel": 0.0145,
+        "bad_count": 0,
+        "fail_msg": "",
+        "us": 0.0,
+        "jitter_pct": 0.0,
+        "throughput": 0.0,
+        "effective_gbs": 0.0
+      },
+      {
+        "tag": "edge_n5_k13_r320",
+        "desc": "n=5,k=13,r=320,V=2048",
+        "timed": false,
+        "ok": true,
+        "max_abs": 0.0003,
+        "max_rel": 0.3356,
+        "bad_count": 0,
+        "fail_msg": "",
+        "us": 0.0,
+        "jitter_pct": 0.0,
+        "throughput": 0.0,
+        "effective_gbs": 0.0
+      },
+      {
+        "tag": "dflash_n16_k16_r256",
+        "desc": "n=16,k=16,r=256,V=16384",
+        "timed": true,
+        "ok": true,
+        "max_abs": 0.0004,
+        "max_rel": 17.1377,
+        "bad_count": 0,
+        "fail_msg": "",
+        "us": 4.5046,
+        "jitter_pct": 0.8602,
+        "throughput": 65.9383,
+        "effective_gbs": 65.9383
+      },
+      {
+        "tag": "dflash_n32_k16_r512",
+        "desc": "n=32,k=16,r=512,V=32768",
+        "timed": true,
+        "ok": true,
+        "max_abs": 0.0005,
+        "max_rel": 0.5634,
+        "bad_count": 0,
+        "fail_msg": "",
+        "us": 5.5131,
+        "jitter_pct": 3.2305,
+        "throughput": 208.7815,
+        "effective_gbs": 208.7815
+      },
+      {
+        "tag": "dflash_n32_k32_r256",
+        "desc": "n=32,k=32,r=256,V=32768",
+        "timed": true,
+        "ok": true,
+        "max_abs": 0.0003,
+        "max_rel": 1.1935,
+        "bad_count": 0,
+        "fail_msg": "",
+        "us": 8.1963,
+        "jitter_pct": 1.2465,
+        "throughput": 148.9381,
+        "effective_gbs": 148.9381
+      },
+      {
+        "tag": "dflash_n64_k16_r512",
+        "desc": "n=64,k=16,r=512,V=65536",
+        "timed": true,
+        "ok": true,
+        "max_abs": 0.0004,
+        "max_rel": 1.2782,
+        "bad_count": 0,
+        "fail_msg": "",
+        "us": 6.4111,
+        "jitter_pct": 0.8095,
+        "throughput": 359.07,
+        "effective_gbs": 359.07
+      },
+      {
+        "tag": "dflash_n64_k32_r256",
+        "desc": "n=64,k=32,r=256,V=65536",
+        "timed": true,
+        "ok": true,
+        "max_abs": 0.0003,
+        "max_rel": 3.1629,
+        "bad_count": 0,
+        "fail_msg": "",
+        "us": 10.1836,
+        "jitter_pct": 1.3114,
+        "throughput": 239.7341,
+        "effective_gbs": 239.7341
+      }
+    ]
+  },
+  "round_trajectory": [
+    {
+      "round": 1,
+      "compile_ok": true,
+      "all_correct": true,
+      "gmean_us": 11.275,
+      "throughput": 105.18,
+      "tokens": {
+        "input": 4146,
+        "output": 51273,
+        "reasoning": 44826,
+        "cacheRead": 0,
+        "total": 55419,
+        "cost": 0.7815
+      },
+      "error_short": ""
+    },
+    {
+      "round": 2,
+      "compile_ok": true,
+      "all_correct": true,
+      "gmean_us": 14.413,
+      "throughput": 82.28,
+      "tokens": {
+        "input": 9947,
+        "output": 60931,
+        "reasoning": 52031,
+        "cacheRead": 0,
+        "total": 70878,
+        "cost": 0.9438
+      },
+      "error_short": ""
+    },
+    {
+      "round": 3,
+      "compile_ok": true,
+      "all_correct": true,
+      "gmean_us": 6.679,
+      "throughput": 177.56,
+      "tokens": {
+        "input": 9977,
+        "output": 59157,
+        "reasoning": 52841,
+        "cacheRead": 0,
+        "total": 69134,
+        "cost": 0.9173
+      },
+      "error_short": ""
+    },
+    {
+      "round": 4,
+      "compile_ok": false,
+      "all_correct": false,
+      "gmean_us": 0.0,
+      "throughput": 0.0,
+      "tokens": {
+        "input": 9877,
+        "output": 65536,
+        "reasoning": 60489,
+        "cacheRead": 0,
+        "total": 75413,
+        "cost": 1.0127
+      },
+      "error_short": "No <code>...</code> block found in model response."
+    },
+    {
+      "round": 5,
+      "compile_ok": false,
+      "all_correct": false,
+      "gmean_us": 0.0,
+      "throughput": 0.0,
+      "tokens": {
+        "input": 9377,
+        "output": 65536,
+        "reasoning": 62183,
+        "cacheRead": 0,
+        "total": 74913,
+        "cost": 1.0112
+      },
+      "error_short": "No <code>...</code> block found in model response."
+    }
+  ]
+}
