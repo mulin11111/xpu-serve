@@ -134,6 +134,7 @@ inline std::vector<size_t> block_f16_fields(BlockFormat format) {
         case BlockFormat::IQ1_M:
         case BlockFormat::NVFP4:  // E4M3 scales, a byte each
         case BlockFormat::MXFP4:  // a power of two, as its exponent
+        case BlockFormat::NF4:    // f32 absmax, four bytes
             return {};
         default:
             return {0};
@@ -171,6 +172,10 @@ inline std::vector<uint8_t> random_blocks(BlockFormat format, int64_t count, uin
             for (int k = 0; k < 4; ++k) block[k] = static_cast<uint8_t>(rng() & 0x1F);
         }
         if (format == BlockFormat::MXFP4) block[0] = static_cast<uint8_t>(115 + rng() % 6);
+        if (format == BlockFormat::NF4) {
+            const float d = std::exp2(exponent(rng));
+            std::memcpy(block, &d, sizeof(d));
+        }
     }
     return bytes;
 }

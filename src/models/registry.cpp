@@ -12,6 +12,7 @@
 #include "models/fish_s2/fish_s2.h"
 #include "models/gemma4/gemma4.h"
 #include "models/granite_docling/granite_docling.h"
+#include "models/ideogram4_6/ideogram4_6.h"
 #include "models/image_model.h"
 #include "models/kokoro/kokoro.h"
 #include "models/laya/laya.h"
@@ -310,7 +311,7 @@ std::unique_ptr<TranscriberModel> load_transcriber_model(const std::filesystem::
     fail("'", dir.string(), "' is not a transcription model this build serves (", list, ")");
 }
 
-std::vector<std::string> supported_image_pipelines() { return {"QwenImage21Pipeline"}; }
+std::vector<std::string> supported_image_pipelines() { return {"QwenImage21Pipeline", "Ideogram46Pipeline"}; }
 
 bool is_image_pipeline(const std::filesystem::path& dir) { return std::filesystem::exists(dir / "model_index.json"); }
 
@@ -319,6 +320,7 @@ std::unique_ptr<ImageModel> load_image_model(const std::filesystem::path& dir) {
     const auto index = cfg::read_json(dir / "model_index.json");
     const std::string cls = cfg::get_string(index, "_class_name", "model_index.json");
     if (cls == "QwenImage21Pipeline") return qwen_image::load(dir);
+    if (cls == "Ideogram46Pipeline") return ideogram4_6::load(dir);
     std::string list;
     for (const auto& t : supported_image_pipelines()) list += (list.empty() ? "" : ", ") + t;
     fail("the pipeline ", cls, " is not supported (supported: ", list, ")");

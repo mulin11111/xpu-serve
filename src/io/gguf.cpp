@@ -228,7 +228,7 @@ std::optional<Storage> storage_of(uint32_t type) {
 
 std::string supported_types() {
     std::string list = "F32, F16, BF16";
-    for (int i = 0; i < kBlockFormats; ++i)
+    for (int i = 0; i < kGgufBlockFormats; ++i)
         list += str_cat(", ", block_format_name(static_cast<BlockFormat>(i)));
     return list;
 }

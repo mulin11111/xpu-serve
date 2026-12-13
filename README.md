@@ -81,8 +81,9 @@ optimized one) and what was measured**; this page says what is supported and how
 - ✅ **Decision models** behind the System One API (`POST /v1/systemone`): Clef-Flash, Clef, pplx-decider-flash,
   OpenJev, d1, Laya, Julia-1, or any chat model read at the option letters
 - ✅ **Embedding models** behind `/v1/embeddings`: all-MiniLM-L6-v2, bge-small-en-v1.5, nomic-embed-text-v1.5
-- ✅ **Text to image** (Qwen-Image 2.1, RGBA) behind OpenAI's images API (`/v1/images/generations`), with
-  vLLM-Omni's diffusion fields (seed, steps, negative prompt and guidance)
+- ✅ **Image generation and editing** (Qwen-Image 2.1 RGBA, **Ideogram 4.6 dev NF4** with multi-reference editing and
+  `diff_snapback`) behind OpenAI's images API (`/v1/images/generations`, `/v1/images/edits`), with vLLM-Omni's diffusion
+  fields (seed, steps, negative prompt and guidance)
 - ✅ **Text to speech** (Fish Audio S2 Pro at 44.1 kHz with voice cloning, and **Kokoro-82M** at 24 kHz with 54 built-in
   voices, voice blending, speed control, and zero-dependency C++ Misaki US/GB G2P) behind OpenAI's speech API
   (`/v1/audio/speech`), with vLLM-Omni's fields and voices endpoints; streamed as Server-Sent Events or raw audio
@@ -101,8 +102,7 @@ Not yet:
   drafter (DFlash, DSpine, DSpark), the drafts of several requests in one run (an MTP head's already are, and every
   drafter's verifies).
 - One model across two GPUs.
-- Speech translation (`/v1/audio/translations`); video input; images for SenseNova Loop; images from remote URLs;
-  image editing (`/v1/images/edits`).
+- Speech translation (`/v1/audio/translations`); video input; images for SenseNova Loop; images from remote URLs.
 - The prompt's log-probabilities (`echo`, `prompt_logprobs`), `best_of` and beam search, a rerank API.
 
 ## Supported models
@@ -146,6 +146,7 @@ Each model's recipe has its commands and numbers.
 | bge-small-en-v1.5 | embedding | `BAAI/bge-small-en-v1.5` | original | [recipe](model_recipes.md#bge-small-en-v15) |
 | nomic-embed-text-v1.5 | embedding | `nomic-ai/nomic-embed-text-v1.5` | original | [recipe](model_recipes.md#nomic-embed-text-v15) |
 | Qwen-Image 2.1 | text to image | `Qwen/Qwen-Image-2.1`, `unsloth/Qwen-Image-2.1-GGUF` | GGUF (Q8_0, one 24 GB card), original (text encoder on a second card) | [recipe](model_recipes.md#qwen-image-21) |
+| Ideogram 4.6 dev (NF4) | text to image, image editing | `ideogram-ai/Ideogram-4.6-dev-nf4` (gated) | native NF4 (`10.7 GB`, one 24 GB card) | [recipe](model_recipes.md#ideogram-46-dev-nf4) |
 | Fish Audio S2 Pro | text to speech | `fishaudio/s2-pro`, `ggml-org/s2-pro-GGUF` | original, GGUF (Q8_0, BF16) | [recipe](model_recipes.md#fish-audio-s2-pro) |
 | Kokoro-82M | text to speech | `hexgrad/Kokoro-82M` | original (`kokoro-v1_0.pth` + `voices/*.pt`) | [recipe](model_recipes.md#kokoro-82m) |
 | π0.5 | robot policy | `lerobot/pi05_base`, `lerobot/pi05_libero_finetuned_v044` | original, q8 pack | [recipe](model_recipes.md#π05) |
@@ -606,9 +607,17 @@ open("fox.png","wb").write(base64.b64decode(r["data"][0]["b64_json"]))'
   quantization (`unsloth/Qwen3-VL-8B-Instruct-GGUF`, else Q8_0), and imports them into a pipeline in the cache once
   (Q8_0 of both: 17.7 GB, one 24 GB card). `--base` and `--text-encoder` name others; a DiT file on disk takes
   `--base` and the text encoder's file beside it; `convert` writes the same pipeline to a directory.
-- `run <dir> --prompt "..." --out fox.png [--size 1024x1024 --steps 40 --seed 42]` writes one image; `bench <dir>`
-  times the text encoder, the prefix, a flow step and the decoder. Decision
-  [0042](docs/decisions/0042-text-to-image.md) has the details.
+- `POST /v1/images/edits` (on models that support editing, e.g. **Ideogram 4.6 dev NF4**) accepts both OpenAI's standard
+  `multipart/form-data` (`-F image=@photo.png -F prompt="..."`, repeatable `image` / `image[]`) and `application/json`
+  (`{"prompt": "...", "images": ["data:image/png;base64,..."], "snapback": true}`). When `size` is omitted or `"auto"`,
+  edits output at the first reference image's exact dimensions with `diff_snapback` preserving untouched regions.
+- For Ideogram 4.6 (`ideogram-ai/Ideogram-4.6-dev-nf4`), only the compact NF4 release (`10.7 GB` without optional
+  `magic_prompt_lora/`, `10.2 GiB` VRAM on a single 24 GB card) is supported; passing `-hf ideogram-ai/Ideogram-4.6-dev`
+  or `-hf ideogram-ai/Ideogram-4.6-dev-fp8` (or their `https://huggingface.co/...` URLs) automatically redirects to
+  `ideogram-ai/Ideogram-4.6-dev-nf4` with a warning.
+- `run <dir> --prompt "..." [--image ref.png] --out fox.png [--size 1024x1024 --steps 12 --seed 42]` writes one image
+  (or edits one or more comma-separated `--image` references); `bench <dir>` times the text encoder, the prefix, a flow
+  step and the decoder. Decision [0042](docs/decisions/0042-text-to-image.md) has the details.
 
 ### Speech
 
@@ -789,3 +798,7 @@ XS_TEST_MODEL_DIR=~/models/gemma-4-E2B-it XS_PARITY_BACKEND=sycl XS_PARITY_DEVIC
 - [DESIGN.md](DESIGN.md) and [docs/decisions/](docs/decisions/): why things are the way they are.
 - [CLAUDE.md](CLAUDE.md): the map of the code, and how to add a model, an op or an API field.
 - [TODO.md](TODO.md): what is planned.
+
+---
+
+**Third-Party Models:** Model weights, drafters, and LoRA adapters referenced in this repository are subject to their respective creators' third-party licenses. xpu-serve (we) does not distribute weights or modify upstream licensing terms. Verify all model terms prior to deployment.

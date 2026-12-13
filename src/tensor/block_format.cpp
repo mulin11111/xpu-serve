@@ -11,7 +11,7 @@ namespace {
 constexpr std::array<std::string_view, kBlockFormats> kNames = {
     "Q4_0",  "Q4_1",  "Q5_0",    "Q5_1",   "Q8_0",  "Q2_K",    "Q3_K",  "Q4_K",   "Q5_K",   "Q6_K",
     "IQ1_S", "IQ1_M", "IQ2_XXS", "IQ2_XS", "IQ2_S", "IQ3_XXS", "IQ3_S", "IQ4_NL", "IQ4_XS", "NVFP4",
-    "MXFP4", "Q2_0",
+    "MXFP4", "Q2_0", "NF4",
 };
 
 }  // namespace

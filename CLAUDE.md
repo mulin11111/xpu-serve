@@ -52,10 +52,12 @@ and bge-small-en-v1.5: BERT; nomic-embed-text-v1.5: NomicBERT; docs/decisions/00
 sentence-transformers on cpu-ref. Speech recognition behind `POST /v1/audio/transcriptions` (Qwen3-ASR: an audio
 encoder run by windows of 8 s and a Qwen3 decoder; audio in chat as `input_audio`; docs/decisions/0023) and OpenAI's
 realtime API (`GET /v1/realtime`, a WebSocket: audio streamed in, turns found by a voice activity detector or committed
-by the client, each turn's text streamed back; docs/decisions/0024). Text to image behind OpenAI's images API
-(`POST /v1/images/generations`, with vLLM-Omni's diffusion fields): Qwen-Image 2.1, a diffusers pipeline (Qwen3-VL's
-text decoder, a single-stream DiT run a flow step a run over a prompt keyed once into KV slots, a VAE decoder; RGBA
-out; docs/decisions/0042). Document OCR behind Mistral-compatible `POST /v1/ocr` (`src/server/ocr_handlers.{h,cpp}`:
+by the client, each turn's text streamed back; docs/decisions/0024). Text to image & image editing behind OpenAI's images API (`POST /v1/images/generations`, `POST /v1/images/edits` —
+multipart and JSON, with vLLM-Omni's diffusion fields): Qwen-Image 2.1 (`src/models/qwen_image/`, RGBA out;
+docs/decisions/0042) and Ideogram 4.6 dev NF4 (`src/models/ideogram4_6/`, `Ideogram46Pipeline`: native bitsandbytes
+`BlockFormat::NF4` via `SafetensorsWeights::pair_bnb_nf4`, Qwen3-VL 13-layer interleaved taps, 34-layer single-stream
+bidirectional DiT with `head_dim=256` interleaved MRoPE, `AutoencoderKLFlux2` encoder + windowed decoder, C++
+`diff_snapback`, `-hf` alias redirect from dev/fp8 -> nf4). Document OCR behind Mistral-compatible `POST /v1/ocr` (`src/server/ocr_handlers.{h,cpp}`:
 JSON `image_url`, multipart `file=@...`, optional SSE `stream: true`) and `/v1/chat/completions`: Granite Docling V2 2B
 (`src/models/granite_docling/`, `granite_docling`: 27-layer SigLIP 512×512 tile encoder + coarse connector + 3 DeepStack
 mergers + 24-layer Granite 4.0 decoder + DocLang→Markdown/OTSL converter; `MediaInput::prompt_tokens` for interleaved

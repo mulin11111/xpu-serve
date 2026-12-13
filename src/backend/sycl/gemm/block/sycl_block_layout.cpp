@@ -101,6 +101,8 @@ Streams streams_of(BlockFormat f, int64_t k) {
             return {2, {K / 2, K / 32}};
         case BlockFormat::Q2_0:
             return {2, {K / 4, K / 32}};
+        case BlockFormat::NF4:
+            return {2, {K / 2, K / 16}};
         default:
             return {};
     }
@@ -275,6 +277,10 @@ BlockImage block_image(BlockFormat f, const uint8_t* blocks, int64_t rows, int64
                 case BlockFormat::Q2_0:  // d, qs[16]: in column order already
                     std::memcpy(out[1] + 2 * b, in, 2);
                     std::memcpy(out[0] + 16 * b, in + 2, 16);
+                    break;
+                case BlockFormat::NF4:  // f32 absmax, qs[32]: in column order already
+                    std::memcpy(out[1] + 4 * b, in, 4);
+                    std::memcpy(out[0] + 32 * b, in + 4, 32);
                     break;
                 default:
                     break;

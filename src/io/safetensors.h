@@ -83,6 +83,10 @@ public:
     // `name`_scale (F8_E4M3 [runs, rows, cols / kFp4Block]) as its scales and `name`_amax[r] /
     // `name`_outer_scale_denominator as run r's factor, and drops those names.
     void pair_nvfp4(const std::string& name);
+    // Pairs every bitsandbytes NF4 weight in the store (optionally restricted to names starting with `prefix`)
+    // into a native BlockFormat::NF4 weight (or F16 when cols % 256 != 0), dropping the `.absmax`, `.quant_map`,
+    // and `.quant_state.bitsandbytes__nf4` sibling tensors.
+    void pair_bnb_nf4(std::string_view prefix = {});
 
 private:
     void add_file(const std::filesystem::path& path);

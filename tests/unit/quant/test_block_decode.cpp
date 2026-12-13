@@ -95,7 +95,7 @@ struct Reader {
 
 TEST_SUITE("block formats") {
     TEST_CASE("every block format decodes bit for bit as ggml does, on random and edge blocks") {
-        for (int i = 0; i < kBlockFormats; ++i) {
+        for (int i = 0; i < kGgufBlockFormats; ++i) {
             const auto f = static_cast<BlockFormat>(i);
             CAPTURE(block_format_name(f));
             const Case c = load(f);
@@ -129,7 +129,7 @@ TEST_SUITE("block formats") {
             CHECK(block_layout(*f).weights == weights);
             ++formats;
         }
-        CHECK(formats == kBlockFormats);
+        CHECK(formats == kGgufBlockFormats);
         CHECK_FALSE(block_format_from_name("q4_k").has_value());
     }
 

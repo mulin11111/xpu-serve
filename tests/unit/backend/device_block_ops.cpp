@@ -30,7 +30,7 @@ constexpr BlockFormat kFormats[] = {
     BlockFormat::Q2_K,    BlockFormat::Q3_K,  BlockFormat::Q4_K,    BlockFormat::Q5_K,   BlockFormat::Q6_K,
     BlockFormat::IQ1_S,   BlockFormat::IQ1_M, BlockFormat::IQ2_XXS, BlockFormat::IQ2_XS, BlockFormat::IQ2_S,
     BlockFormat::IQ3_XXS, BlockFormat::IQ3_S, BlockFormat::IQ4_NL,  BlockFormat::IQ4_XS, BlockFormat::NVFP4,
-    BlockFormat::MXFP4,   BlockFormat::Q2_0,
+    BlockFormat::MXFP4,   BlockFormat::Q2_0,   BlockFormat::NF4,
 };
 static_assert(sizeof(kFormats) / sizeof(kFormats[0]) == kBlockFormats);
 

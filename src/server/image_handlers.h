@@ -15,6 +15,7 @@
 // vLLM-Omni's LoRA, layers and VAE settings), and so is a field the API does not have. Errors are 400s with OpenAI's
 // error body naming the field. Timings travel in a Server-Timing header.
 
+#include <chrono>
 #include <cstdint>
 #include <string>
 
@@ -36,6 +37,9 @@ struct ImagesRequest {
 
 // Throws InvalidRequest naming the field. `random_seed` gives the seed of a request that names none.
 ImagesRequest parse_images_request(const RequestJson& body, const ImageModelSpec& spec, uint64_t random_seed);
+ImagesRequest parse_images_edit_json(const RequestJson& body, const ImageModelSpec& spec, uint64_t random_seed);
+ImagesRequest parse_images_edit_form(const httplib::MultipartFormData& form, const ImageModelSpec& spec,
+                                     uint64_t random_seed);
 // One image of a request's results as the response's data entry's bytes.
 std::vector<uint8_t> encode_image(const ImageResult& result, const ImagesRequest& request);
 
@@ -43,9 +47,12 @@ class ImageHandlers {
 public:
     explicit ImageHandlers(ImageService& service) : service_(service) {}
     void generate(const httplib::Request& req, httplib::Response& res) const;
+    void edit(const httplib::Request& req, httplib::Response& res) const;
     void models(const httplib::Request& req, httplib::Response& res, int64_t created) const;
 
 private:
+    void respond(const httplib::Request& req, httplib::Response& res, const ImagesRequest& request,
+                 std::chrono::steady_clock::time_point start) const;
     ImageService& service_;
 };
 

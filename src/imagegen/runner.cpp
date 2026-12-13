@@ -53,6 +53,7 @@ void guide(HostTensor& velocity, const HostTensor& negative, float scale) {
 }  // namespace
 
 ImageRequest resolve_image_request(const ImageModelSpec& spec, ImageRequest r) {
+    XS_CHECK(r.reference_images.empty() || spec.supports_editing, "image editing is not supported by this model");
     if (r.width == 0 && r.height == 0) {
         r.width = spec.default_width;
         r.height = spec.default_height;
@@ -64,11 +65,21 @@ ImageRequest resolve_image_request(const ImageModelSpec& spec, ImageRequest r) {
              spec.max_pixels, " pixels this model makes");
     XS_CHECK(r.width >= spec.min_side && r.height >= spec.min_side, "the image size ", r.width, "x", r.height,
              " is under the ", spec.min_side, " pixels a side this model makes");
+    if (spec.max_aspect_ratio > 0.0f) {
+        const double ratio =
+            std::max(static_cast<double>(r.width) / r.height, static_cast<double>(r.height) / r.width);
+        XS_CHECK(ratio <= static_cast<double>(spec.max_aspect_ratio) + 1e-6, "the image aspect ratio ", r.width, ":",
+                 r.height, " exceeds the ", spec.max_aspect_ratio, ":1 limit");
+    }
     if (r.steps == 0) r.steps = spec.default_steps;
     XS_CHECK(r.steps >= 1 && r.steps <= spec.max_steps, "the steps must be 1 to ", spec.max_steps, ", got ", r.steps);
     if (r.guidance == 0) r.guidance = spec.default_guidance;
     XS_CHECK(r.guidance >= 1.0f && std::isfinite(r.guidance), "the guidance scale must be at least 1, got ",
              r.guidance);
+    if (!spec.supports_cfg) {
+        XS_CHECK(r.negative_prompt.empty() && r.guidance == 1.0f,
+                 "this model does not use classifier-free guidance (negative_prompt / true_cfg_scale > 1)");
+    }
     XS_CHECK(r.negative_prompt.empty() || r.guidance > 1.0f,
              "a negative prompt is read only with a guidance scale "
              "above 1 (true CFG)");
@@ -154,10 +165,17 @@ std::unique_ptr<ImageRunner> ImageRunner::create(const std::filesystem::path& di
     log::info("image: text encoder compiled in ", static_cast<int64_t>(ms_since(start)), " ms",
               text.device.empty() ? "" : " on ", text.device);
 
-    // The denoiser's KV slots hold one prompt's rows a sequence: the prompt's, and for guidance the negative's.
+    // The denoiser's KV slots hold one prompt's rows a sequence (for KV-cached denoisers like Qwen-Image);
+    // bidirectional single-stream denoisers (e.g., Ideogram 4.6) need no KV cache.
     SessionOptions dit = options.session;
-    dit.max_context = s.max_prompt_tokens;
-    dit.sequences = 2;
+    if (r->model_->bidirectional_denoiser()) {
+        // No KV slots are allocated, so max_context is purely the sequence length ceiling (text + refs + image).
+        dit.max_context = s.max_prompt_tokens + 65536;
+        dit.sequences = 1;
+    } else {
+        dit.max_context = s.max_prompt_tokens;
+        dit.sequences = 2;
+    }
     start = std::chrono::steady_clock::now();
     const std::vector<graph::Graph> programs = r->model_->denoiser();
     std::vector<const graph::Graph*> list;
@@ -170,8 +188,8 @@ std::unique_ptr<ImageRunner> ImageRunner::create(const std::filesystem::path& di
 
 ImageRunner::~ImageRunner() = default;
 
-HostTensor ImageRunner::encode(std::string_view prompt, std::vector<int32_t>* ids) {
-    const PromptTokens p = model_->prompt_tokens(*tokenizer_, prompt);
+HostTensor ImageRunner::encode(std::string_view prompt, std::vector<int32_t>* ids, bool has_references) {
+    const PromptTokens p = model_->prompt_tokens(*tokenizer_, prompt, has_references);
     if (ids != nullptr) *ids = p.ids;
     TensorMap inputs, outputs;
     model_->text_encoder_inputs(p.ids, inputs);
@@ -181,6 +199,27 @@ HostTensor ImageRunner::encode(std::string_view prompt, std::vector<int32_t>* id
     text_->release_scratch();
     const HostTensor& hidden = outputs.at("hidden");
     return rows_of(hidden, p.skip, hidden.dim(0) - p.skip);
+}
+
+Session& ImageRunner::vae_encoder(int64_t width, int64_t height) {
+    const std::pair<int64_t, int64_t> size{width, height};
+    for (auto it = encoders_.begin(); it != encoders_.end(); ++it) {
+        if (it->first == size) {
+            encoders_.splice(encoders_.begin(), encoders_, it);
+            return *encoders_.front().second;
+        }
+    }
+    while (!encoders_.empty() && encoders_.size() >= std::max<size_t>(options_.decoders, 1))
+        encoders_.pop_back();
+    const auto start = std::chrono::steady_clock::now();
+    const graph::Graph g = model_->vae_encoder(width, height);
+    SessionOptions o = options_.session;
+    o.sequences = 1;
+    auto session = backend_->compile(g, model_->weights(ImageComponent::Decoder), o);
+    encoders_.emplace_front(size, std::move(session));
+    log::info("image: VAE encoder for ", width, "x", height, " compiled in ", static_cast<int64_t>(ms_since(start)),
+              " ms");
+    return *encoders_.front().second;
 }
 
 ImageRunner::Decoder& ImageRunner::decoder(int64_t width, int64_t height, double* compile_ms) {
@@ -233,30 +272,89 @@ ImageRunner::Decoder& ImageRunner::decoder(int64_t width, int64_t height, double
 
 ImageResult ImageRunner::generate(const ImageRequest& request) {
     const auto start = std::chrono::steady_clock::now();
-    const ImageRequest r = resolve_image_request(spec(), request);
+    ImageRequest req_sized = request;
+    const bool auto_size = req_sized.width == 0 && req_sized.height == 0 && !req_sized.reference_images.empty();
+    if (auto_size) {
+        std::tie(req_sized.width, req_sized.height) = model_->default_edit_size(req_sized.reference_images[0]);
+    }
+    const ImageRequest r = resolve_image_request(spec(), std::move(req_sized));
     const bool guided = r.guidance > 1.0f;
+    const bool has_refs = !r.reference_images.empty();
     ImageResult out;
     out.width = r.width;
     out.height = r.height;
     out.channels = spec().channels;
     out.timing.steps = r.steps;
 
-    const HostTensor rows = encode(r.prompt, &out.prompt_ids);
+    const HostTensor rows = encode(r.prompt, &out.prompt_ids, has_refs);
     HostTensor negative_rows;
-    if (guided) negative_rows = encode(r.negative_prompt);
+    if (guided) negative_rows = encode(r.negative_prompt, nullptr, has_refs);
     out.timing.encode_ms = ms_since(start);
 
     auto phase = std::chrono::steady_clock::now();
-    const auto prefix = [&](int64_t sequence, const HostTensor& prompt_rows) {
+    HostTensor bidir_cond;
+    std::vector<std::pair<int64_t, int64_t>> ref_grids;
+    if (model_->bidirectional_denoiser()) {
         TensorMap inputs, outputs;
-        model_->prefix_inputs(prompt_rows, inputs);
-        denoiser_->use(sequence);
-        denoiser_->reset();
-        const std::string only[] = {"hidden"};
-        denoiser_->run(ImageModel::kPrefixProgram, inputs, outputs, only);
-    };
-    prefix(0, rows);
-    if (guided) prefix(1, negative_rows);
+        model_->prefix_inputs(rows, inputs);
+        denoiser_->run(ImageModel::kPrefixProgram, inputs, outputs);
+        HostTensor text_cond = outputs.at("cond");
+        if (has_refs) {
+            const std::vector<std::pair<int64_t, int64_t>> ref_sizes =
+                model_->prepare_reference_sizes(r.reference_images);
+            XS_CHECK(ref_sizes.size() == r.reference_images.size(), "image: reference size count mismatch");
+            std::vector<HostTensor> parts;
+            parts.push_back(std::move(text_cond));
+            for (size_t k = 0; k < r.reference_images.size(); ++k) {
+                const auto [rw, rh] = ref_sizes[k];
+                const image::Image resized =
+                    (r.reference_images[k].width == rw && r.reference_images[k].height == rh)
+                        ? r.reference_images[k]
+                        : image::resize_bicubic(r.reference_images[k], rw, rh);
+                HostTensor img_t(DType::F32, {1, 3, rh, rw});
+                float* p = img_t.data<float>();
+                const int64_t hw = rw * rh;
+                for (int64_t i = 0; i < hw; ++i) {
+                    p[i] = static_cast<float>(resized.rgb[static_cast<size_t>(i * 3 + 0)]) * (2.0f / 255.0f) - 1.0f;
+                    p[hw + i] = static_cast<float>(resized.rgb[static_cast<size_t>(i * 3 + 1)]) * (2.0f / 255.0f) - 1.0f;
+                    p[2 * hw + i] =
+                        static_cast<float>(resized.rgb[static_cast<size_t>(i * 3 + 2)]) * (2.0f / 255.0f) - 1.0f;
+                }
+                Session& enc = vae_encoder(rw, rh);
+                TensorMap enc_in{{"image", std::move(img_t)}}, enc_out;
+                enc.run(enc_in, enc_out);
+                enc.release_scratch();
+                const HostTensor& ref_lat = enc_out.at("latents");
+                ref_grids.push_back(model_->reference_latent_grid(rw, rh));
+                TensorMap ref_in, ref_out;
+                model_->ref_prefix_inputs(ref_lat, ref_in);
+                denoiser_->run(ImageModel::kRefPrefixProgram, ref_in, ref_out);
+                parts.push_back(ref_out.at("cond"));
+            }
+            int64_t total_rows = 0;
+            const int64_t dim = parts[0].dim(1);
+            for (const HostTensor& part : parts) total_rows += part.dim(0);
+            bidir_cond = HostTensor(parts[0].dtype(), {total_rows, dim});
+            int64_t row_off = 0;
+            for (const HostTensor& part : parts) {
+                copy_rows(part, 0, bidir_cond, row_off, part.dim(0));
+                row_off += part.dim(0);
+            }
+        } else {
+            bidir_cond = std::move(text_cond);
+        }
+    } else {
+        const auto prefix = [&](int64_t sequence, const HostTensor& prompt_rows) {
+            TensorMap inputs, outputs;
+            model_->prefix_inputs(prompt_rows, inputs);
+            denoiser_->use(sequence);
+            denoiser_->reset();
+            const std::string only[] = {"hidden"};
+            denoiser_->run(ImageModel::kPrefixProgram, inputs, outputs, only);
+        };
+        prefix(0, rows);
+        if (guided) prefix(1, negative_rows);
+    }
     out.timing.prefix_ms = ms_since(phase);
 
     phase = std::chrono::steady_clock::now();
@@ -265,20 +363,43 @@ ImageResult ImageRunner::generate(const ImageRequest& request) {
     XS_CHECK(latents.dtype() == DType::F32 && latents.shape() == shape, "image: the noise must be f32 ",
              dims_to_string(shape), ", got ", dims_to_string(latents.shape()));
     const std::vector<float> sigmas = model_->sigmas(r.width, r.height, r.steps);
-    const auto velocity = [&](int64_t sequence, int64_t prompt_rows, float sigma) {
-        TensorMap inputs, outputs;
-        model_->step_inputs(r.width, r.height, prompt_rows, sigma, latents, inputs);
-        denoiser_->use(sequence);
-        denoiser_->run(ImageModel::kStepProgram, inputs, outputs);
-        return outputs.at("velocity");
-    };
-    for (size_t i = 0; i + 1 < sigmas.size(); ++i) {
-        HostTensor v = velocity(0, rows.dim(0), sigmas[i]);
-        if (guided) guide(v, velocity(1, negative_rows.dim(0), sigmas[i]), r.guidance);
-        euler(latents, v, sigmas[i + 1] - sigmas[i]);
+    if (model_->bidirectional_denoiser()) {
+        const int64_t cond_rows = bidir_cond.dim(0);
+        const int64_t img_rows = latents.dim(0);
+        const int64_t dim = bidir_cond.dim(1);
+        HostTensor step_hidden(bidir_cond.dtype(), {cond_rows + img_rows, dim});
+        copy_rows(bidir_cond, 0, step_hidden, 0, cond_rows);
+        for (size_t i = 0; i + 1 < sigmas.size(); ++i) {
+            TensorMap proj_in, proj_out;
+            model_->img_proj_inputs(latents, proj_in);
+            denoiser_->run(ImageModel::kImgProjProgram, proj_in, proj_out);
+            copy_rows(proj_out.at("hidden"), 0, step_hidden, cond_rows, img_rows);
+
+            TensorMap inputs, outputs;
+            model_->bidirectional_step_inputs(r.width, r.height, rows.dim(0), ref_grids, step_hidden, sigmas[i],
+                                              inputs);
+            denoiser_->run(ImageModel::kStepProgram, inputs, outputs);
+            const HostTensor& v_all = outputs.at("velocity");
+            HostTensor v = rows_of(v_all, cond_rows, img_rows);
+            euler(latents, v, sigmas[i + 1] - sigmas[i]);
+        }
+        denoiser_->release_scratch();
+    } else {
+        const auto velocity = [&](int64_t sequence, int64_t prompt_rows, float sigma) {
+            TensorMap inputs, outputs;
+            model_->step_inputs(r.width, r.height, prompt_rows, sigma, latents, inputs);
+            denoiser_->use(sequence);
+            denoiser_->run(ImageModel::kStepProgram, inputs, outputs);
+            return outputs.at("velocity");
+        };
+        for (size_t i = 0; i + 1 < sigmas.size(); ++i) {
+            HostTensor v = velocity(0, rows.dim(0), sigmas[i]);
+            if (guided) guide(v, velocity(1, negative_rows.dim(0), sigmas[i]), r.guidance);
+            euler(latents, v, sigmas[i + 1] - sigmas[i]);
+        }
+        denoiser_->use(0);
+        denoiser_->release_scratch();  // the decoder's room
     }
-    denoiser_->use(0);
-    denoiser_->release_scratch();  // the decoder's room
     out.timing.denoise_ms = ms_since(phase);
 
     phase = std::chrono::steady_clock::now();
@@ -297,6 +418,9 @@ ImageResult ImageRunner::generate(const ImageRequest& request) {
             const float v = std::clamp(d[ch * hw + p] * 0.5f + 0.5f, 0.0f, 1.0f);
             out.pixels[static_cast<size_t>(p * c + ch)] = static_cast<uint8_t>(std::nearbyint(v * 255.0f));
         }
+    }
+    if (has_refs) {
+        model_->postprocess_edit(r.reference_images, auto_size, r.snapback, out.width, out.height, out.pixels);
     }
     out.latents = std::move(latents);
     out.timing.decode_ms = ms_since(phase);

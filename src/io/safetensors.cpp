@@ -1,13 +1,15 @@
 #include "io/safetensors.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <fstream>
 #include <nlohmann/json.hpp>
 #include <set>
-#include <algorithm>
 
+#include "quant/block_tables.h"
 #include "util/error.h"
+#include "util/half.h"
 
 namespace xs {
 
@@ -220,6 +222,118 @@ void SafetensorsWeights::pair_nvfp4(const std::string& name) {
     v.fp4 = fp4_runs_[name] = std::move(parts);
     for (const std::string& gone : {scale_name, amax_name, denominator_name}) index_.erase(gone);
     index_[name] = &(fp4_views_[name] = v);
+}
+
+void SafetensorsWeights::pair_bnb_nf4(std::string_view prefix) {
+    constexpr std::string_view kStateSuffix = ".quant_state.bitsandbytes__nf4";
+    std::vector<std::string> targets;
+    for (const auto& [key, view] : index_) {
+        if (key.size() > kStateSuffix.size() &&
+            std::string_view(key).substr(key.size() - kStateSuffix.size()) == kStateSuffix) {
+            std::string base = key.substr(0, key.size() - kStateSuffix.size());
+            if (prefix.empty() || base.rfind(prefix, 0) == 0) targets.push_back(std::move(base));
+        }
+    }
+    for (const std::string& name : targets) {
+        const std::string state_name = name + std::string(kStateSuffix);
+        const std::string absmax_name = name + ".absmax";
+        const std::string qmap_name = name + ".quant_map";
+        const TensorView& state_v = get(state_name);
+        XS_CHECK(state_v.dtype == DType::U8 && state_v.data != nullptr && state_v.numel() > 0,
+                 "bnb nf4 '", state_name, "': expected non-empty u8 JSON payload");
+        const auto* state_ptr = static_cast<const char*>(state_v.data);
+        nlohmann::json state;
+        try {
+            state = nlohmann::json::parse(state_ptr, state_ptr + state_v.numel());
+        } catch (const nlohmann::json::exception& e) {
+            fail("bnb nf4 '", state_name, "': invalid JSON: ", e.what());
+        }
+        const std::string quant_type = state.value("quant_type", "");
+        const int64_t blocksize = state.value("blocksize", 0);
+        XS_CHECK(quant_type == "nf4" && blocksize == 64, "bnb nf4 '", name, "': unsupported quant_type='", quant_type,
+                 "' blocksize=", blocksize, " (expected nf4, blocksize=64)");
+        XS_CHECK(!state.contains("nested_absmax") && !state.contains("nested_blocksize"), "bnb nf4 '", name,
+                 "': double quantization (nested_absmax) is not supported");
+        const Dims shape = state.at("shape").get<Dims>();
+        XS_CHECK(shape.size() == 2 && shape[0] > 0 && shape[1] > 0 && (shape[0] * shape[1]) % 64 == 0, "bnb nf4 '",
+                 name, "': invalid shape ", dims_to_string(shape), " (expected 2D with rows*cols % 64 == 0)");
+        const int64_t rows = shape[0], cols = shape[1];
+        const int64_t total_weights = rows * cols;
+        const int64_t num_blocks = total_weights / 64;
+
+        const TensorView& packed = get(name);
+        XS_CHECK(packed.dtype == DType::U8 && packed.numel() == total_weights / 2, "bnb nf4 '", name,
+                 "': packed codes are ", dtype_name(packed.dtype), " ", dims_to_string(packed.shape), ", expected u8 of ",
+                 total_weights / 2, " bytes");
+        const TensorView& absmax_v = get(absmax_name);
+        XS_CHECK(is_float(absmax_v.dtype) && absmax_v.numel() == num_blocks, "bnb nf4 '", name, "': '", absmax_name,
+                 "' is ", dtype_name(absmax_v.dtype), " ", dims_to_string(absmax_v.shape), ", expected ", num_blocks,
+                 " float scales");
+        const std::vector<float> absmax =
+            HostTensor::borrow(absmax_v.dtype, absmax_v.shape, const_cast<void*>(absmax_v.data)).to_f32();
+
+        std::array<float, 16> table = quant::kNf4Table;
+        if (const TensorView* qmap_v = find(qmap_name)) {
+            XS_CHECK(is_float(qmap_v->dtype) && qmap_v->numel() == 16, "bnb nf4 '", qmap_name,
+                     "': expected 16 floats");
+            const std::vector<float> qm =
+                HostTensor::borrow(qmap_v->dtype, qmap_v->shape, const_cast<void*>(qmap_v->data)).to_f32();
+            for (int i = 0; i < 16; ++i) table[static_cast<size_t>(i)] = qm[static_cast<size_t>(i)];
+        }
+
+        const auto* src = static_cast<const uint8_t*>(packed.data);
+        TensorView v;
+        v.shape = shape;
+        if (cols % 256 == 0) {
+            // Verify standard NF4 table before storing in native BlockFormat::NF4.
+            for (int i = 0; i < 16; ++i) {
+                XS_CHECK(std::abs(table[static_cast<size_t>(i)] - quant::kNf4Table[static_cast<size_t>(i)]) < 1e-5f,
+                         "bnb nf4 '", name, "': non-standard quant_map at index ", i);
+            }
+            const size_t bytes = block_storage_bytes(BlockFormat::NF4, total_weights);
+            auto buf = std::make_unique<char[]>(bytes);
+            auto* dst = reinterpret_cast<uint8_t*>(buf.get());
+            for (int64_t b = 0; b < num_blocks; ++b) {
+                const float d = absmax[static_cast<size_t>(b)];
+                std::memcpy(dst, &d, sizeof(d));
+                dst += 4;
+                const uint8_t* in = src + b * 32;
+                // bitsandbytes packs even element in high nibble and odd element in low nibble;
+                // BlockFormat::NF4 stores even in low nibble and odd in high nibble (column order).
+                for (int j = 0; j < 32; ++j) {
+                    const uint8_t byte = in[j];
+                    dst[j] = static_cast<uint8_t>((byte >> 4) | ((byte & 0x0Fu) << 4));
+                }
+                dst += 32;
+            }
+            v.dtype = DType::Block;
+            v.block = BlockFormat::NF4;
+            v.data = buf.get();
+            joined_data_.push_back(std::move(buf));
+        } else {
+            // Small projections with K % 256 != 0 (e.g., input_proj [4608, 128]): decode to F16 so every SYCL
+            // block-quantized weight keeps K % 256 == 0.
+            const size_t bytes = static_cast<size_t>(total_weights) * sizeof(uint16_t);
+            auto buf = std::make_unique<char[]>(bytes);
+            auto* dst = reinterpret_cast<uint16_t*>(buf.get());
+            for (int64_t b = 0; b < num_blocks; ++b) {
+                const float d = absmax[static_cast<size_t>(b)];
+                const uint8_t* in = src + b * 32;
+                for (int j = 0; j < 32; ++j) {
+                    const uint8_t byte = in[j];
+                    dst[b * 64 + 2 * j] = f32_to_f16(d * table[byte >> 4]);
+                    dst[b * 64 + 2 * j + 1] = f32_to_f16(d * table[byte & 0x0Fu]);
+                }
+            }
+            v.dtype = DType::F16;
+            v.data = buf.get();
+            joined_data_.push_back(std::move(buf));
+        }
+        index_.erase(state_name);
+        index_.erase(absmax_name);
+        index_.erase(qmap_name);
+        index_[name] = &(joined_views_[name] = std::move(v));
+    }
 }
 
 void SafetensorsWeights::join_rows(const std::string& name, const std::vector<std::string>& parts, Dims shape) {

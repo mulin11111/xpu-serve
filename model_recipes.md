@@ -3051,6 +3051,58 @@ LPIPS against bf16; the same weights computed in fp16 instead of bf16 differ by 
 (7.6 GB) 0.007, Q6_K_XL 0.011, Q6_K 0.013, Q5_K_M 0.024, Q5_K_S 0.062, Q4_K_M (4.2 GB) 0.086, Q3_K_M 0.178, Q2_K
 (2.5 GB) 0.348, its lettering broken. Any of them imports the same way.
 
+### Ideogram 4.6 dev (NF4)
+
+`ideogram-ai/Ideogram-4.6-dev-nf4` (`Ideogram46Pipeline`, gated — accept the Ideogram 4.6 license on Hugging Face and
+set `HF_TOKEN`): a CFG-free 12-step single-stream bidirectional DiT (34 layers, 18 heads × `head_dim=256`, interleaved
+3-axis MRoPE, resolution-shifted logit-normal schedule), Qwen3-VL 8B text encoder (13 tapped layers interleaved into
+53,248-dim conditioning), and `AutoencoderKLFlux2` encoder + decoder (`32` latent channels, 2×2 output patches, 4×4
+reference patches) with native C++ `diff_snapback`. Runs both **text-to-image** and **multi-reference image editing** on
+a single 24 GB GPU via native `BlockFormat::NF4` (`10.2 GiB` VRAM total: `4,914 MiB` text encoder + `5,422 MiB` DiT +
+`159 MiB` VAE encoder/decoder).
+
+Only the compact NF4 release (`10.7 GB`, optional `magic_prompt_lora/` skipped by `-hf`) is supported; passing
+`-hf ideogram-ai/Ideogram-4.6-dev` or `-hf ideogram-ai/Ideogram-4.6-dev-fp8` (or full `https://huggingface.co/...` URLs)
+automatically redirects to `ideogram-ai/Ideogram-4.6-dev-nf4` with a warning.
+
+```bash
+# Serve directly from Hugging Face (set HF_TOKEN for the gated repo)
+xpu-serve serve -hf ideogram-ai/Ideogram-4.6-dev-nf4 --device GPU.0
+
+# 1. Text-to-image (OpenAI POST /v1/images/generations)
+curl -s http://127.0.0.1:8080/v1/images/generations -H 'Content-Type: application/json' -d '{
+  "prompt": "A vintage movie poster for a cozy cafe with bold gold typography reading XPU SERVE COFFEE",
+  "size": "1024x1024", "num_inference_steps": 12, "seed": 42
+}' | python3 -c 'import json,sys,base64; open("poster.png","wb").write(base64.b64decode(json.load(sys.stdin)["data"][0]["b64_json"]))'
+
+# 2. Image editing — standard multipart (OpenAI POST /v1/images/edits)
+curl -s http://127.0.0.1:8080/v1/images/edits \
+  -F "image=@fox.png" \
+  -F "prompt=Put a cozy knitted bright red wool scarf around the fox neck, keeping everything else the same" \
+  -F "num_inference_steps=12" -F "seed=7" \
+  | python3 -c 'import json,sys,base64; open("fox_edit.png","wb").write(base64.b64decode(json.load(sys.stdin)["data"][0]["b64_json"]))'
+
+# 3. Image editing — JSON base64 data URL (1 or more reference images)
+IMG_B64=$(base64 -w0 fox.png)
+curl -s http://127.0.0.1:8080/v1/images/edits -H 'Content-Type: application/json' \
+  -d "{\"prompt\":\"Add a small knitted blue winter beanie hat\",\"images\":[\"data:image/png;base64,$IMG_B64\"],\"num_inference_steps\":12}" \
+  | python3 -c 'import json,sys,base64; open("fox_beanie.png","wb").write(base64.b64decode(json.load(sys.stdin)["data"][0]["b64_json"]))'
+
+# 4. One-shot CLI (text-to-image and editing with --image)
+xpu-serve run -hf ideogram-ai/Ideogram-4.6-dev-nf4 --device GPU.0 --size 1024x1024 --steps 12 --seed 42 \
+  --prompt "A vibrant red fox sitting in snowy pine forest" --out fox.png
+xpu-serve run -hf ideogram-ai/Ideogram-4.6-dev-nf4 --device GPU.0 --image fox.png --steps 12 --seed 7 \
+  --prompt "Put a cozy knitted bright red wool scarf around the fox neck" --out fox_edit.png
+```
+
+Measured on one Arc Pro B60 (`b60-dgpu`, driver 25.44, oneAPI 2026.2, `10.2 GiB` VRAM, 12 steps):
+
+| Mode | Size | Text encode | Prefix / Ref VAE | 12 DiT steps (per step) | VAE decode (+ snapback) | Total |
+|---|---|---|---|---|---|---|
+| Text-to-image | 512 × 512 | 1.66 s | 4 ms | 7.26 s (0.61 s) | 0.37 s | **9.29 s** |
+| Image edit (1 ref) | 512 × 512 | 1.62 s | 0.29 s | 7.40 s (0.62 s) | 0.35 s | **9.66 s** |
+| Text-to-image | 1024 × 1024 | 2.72 s | 6 ms | 30.76 s (2.56 s) | 0.85 s | **34.34 s** |
+
 ## Text to speech
 
 A text-to-speech model served behind OpenAI's speech API as vLLM-Omni serves it ([README](README.md#speech)).

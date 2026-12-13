@@ -252,6 +252,9 @@ void Server::Impl::install_routes() {
         http.Post("/v1/images/generations", guarded([this](const httplib::Request& req, httplib::Response& res) {
                       image_handlers->generate(req, res);
                   }));
+        http.Post("/v1/images/edits", guarded([this](const httplib::Request& req, httplib::Response& res) {
+                      image_handlers->edit(req, res);
+                  }));
         return;
     }
     if (speech_handlers) {

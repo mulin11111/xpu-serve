@@ -881,7 +881,7 @@ Every model below is enabled the same way (CLAUDE.md 8.1); a model is done when 
 - [ ] Qwen3-Omni video: frames from a container (MP4 / H.264 needs a decoder this repository does not have yet: to
       be decided), time-scaled t positions, audio interleaved with frames by time
 - [ ] Qwen3-Omni speech out: talker, code predictor, Code2Wav (`/v1/audio/speech`, chat `modalities`)
-- [ ] Image generation: BAGEL, Qwen-Image-2.1 (`/v1/images/generations`, `/v1/images/edits`)
+- [x] Image generation & editing: Qwen-Image-2.1 (`/v1/images/generations`) and Ideogram 4.6 dev NF4 (`/v1/images/generations`, `/v1/images/edits`, native `BlockFormat::NF4`, multi-reference VAE encoding, `diff_snapback`)
 - [ ] Whisper-style encoder-decoders (cross-attention)
 
 ## Text to speech (`POST /v1/audio/speech`) — docs/decisions/0044

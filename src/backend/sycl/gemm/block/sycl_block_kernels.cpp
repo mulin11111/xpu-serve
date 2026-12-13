@@ -67,6 +67,10 @@ inline float iq4_value(uint32_t code) {
     return static_cast<float>(static_cast<int8_t>(word >> (8 * (code & 3))));
 }
 
+inline float nf4_value(uint32_t code) {
+    return quant::kNf4Table[code & 15u];
+}
+
 // The value of a 4-bit float code (E2M1), doubled: 0, 1, 2, 3, 4, 6, 8, 12 by its low three bits, a nibble each, and
 // its sign.
 inline float fp4_level(uint32_t code) {
@@ -620,6 +624,28 @@ struct Fmt<BlockFormat::Q2_0> {
     static Affine affine(const Fields& f, int) { return {f.d, 0.0f}; }
 };
 
+template <>
+struct Fmt<BlockFormat::NF4> {
+    static constexpr bool kTrick = false;
+    static constexpr bool kGrid = false;
+    static constexpr bool kMin = false;
+    static constexpr int kGroups = 1;
+    static constexpr std::array<int, kBlockStreams> kSuperblock = {128, 16};
+    struct Fields {
+        sycl::vec<uint32_t, 4> lo;
+        float d;
+    };
+    static Fields fields(const RowPtr& r, int32_t u) {
+        return {load<sycl::vec<uint32_t, 4>>(r.p[0] + 16 * u), load<float>(r.p[1] + 4 * (u >> 1))};
+    }
+    static void levels(const Fields& f, const uint32_t*, int t, float* lv) {
+        const uint32_t w = f.lo[t];
+        for (int i = 0; i < 8; ++i)
+            lv[i] = nf4_value((w >> (4 * i)) & 15u);
+    }
+    static Affine affine(const Fields& f, int) { return {f.d, 0.0f}; }
+};
+
 // The codes of quarter t of a kTrick format.
 template <BlockFormat F>
 inline void codes(const typename Fmt<F>::Fields& f, int t, uint32_t* c) {
@@ -707,6 +733,7 @@ constexpr bool by_quarters(BlockFormat f, int m) {
             return m == 1;
         case BlockFormat::IQ4_NL:
         case BlockFormat::IQ4_XS:
+        case BlockFormat::NF4:
         case BlockFormat::IQ3_XXS:
         case BlockFormat::IQ2_XXS:
         case BlockFormat::IQ2_XS:
@@ -1669,6 +1696,8 @@ void dispatch(BlockFormat format, Fn&& f) {
             return f.template operator()<BlockFormat::MXFP4>();
         case BlockFormat::Q2_0:
             return f.template operator()<BlockFormat::Q2_0>();
+        case BlockFormat::NF4:
+            return f.template operator()<BlockFormat::NF4>();
         default:
             fail("sycl: no kernel reads the block format ", block_format_name(format));
     }

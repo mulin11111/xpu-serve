@@ -27,4 +27,24 @@ using ggml::iq3xxs_grid;  // uint32_t[256]: IQ3_XXS; 4 weights an entry
 // What IQ1_S and IQ1_M add to every grid value of a group of 8 weights, negated when the group's delta bit is set.
 inline constexpr float kIq1Delta = 0.125f;
 
+// bitsandbytes NormalFloat-4 (NF4) 16-entry quantile lookup table.
+inline constexpr std::array<float, 16> kNf4Table = {
+    -1.0f,
+    -0.6961928009986877f,
+    -0.5250730514526367f,
+    -0.39491748809814453f,
+    -0.28444138169288635f,
+    -0.18477343022823334f,
+    -0.09105003625154495f,
+    0.0f,
+    0.07958029955625534f,
+    0.16093020141124725f,
+    0.24611230194568634f,
+    0.33791524171829224f,
+    0.44070982933044434f,
+    0.5626170039176941f,
+    0.7229568362236023f,
+    1.0f,
+};
+
 }  // namespace xs::quant

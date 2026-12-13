@@ -17,8 +17,10 @@
 #include <vector>
 
 #include "graph/graph.h"
+#include "image/image.h"
 #include "io/safetensors.h"
 #include "tensor/tensor.h"
+#include "util/error.h"
 
 namespace xs {
 namespace tok {
@@ -44,6 +46,9 @@ struct ImageModelSpec {
     int64_t latent_channels = 0;
     int64_t max_prompt_tokens = 0;  // of one prompt as the text encoder reads it
     std::string tokenizer_dir;      // the tokenizer's folder, relative to the model's
+    bool supports_editing = false;  // accepts 1+ reference images (POST /v1/images/edits, --image)
+    bool supports_cfg = true;       // true CFG with negative_prompt / guidance > 1
+    float max_aspect_ratio = 0.0f;  // 0: unlimited; >0: max(w/h, h/w) <= max_aspect_ratio
 };
 
 // One stage of a decoder (ImageModel::decoder). The first stage's input is "latents" [tokens, latent_channels] (the
@@ -79,24 +84,58 @@ public:
     // "hidden" [T, D].
     virtual graph::Graph text_encoder() const = 0;
     virtual PromptTokens prompt_tokens(const tok::Tokenizer& tokenizer, std::string_view prompt) const = 0;
+    virtual PromptTokens prompt_tokens(const tok::Tokenizer& tokenizer, std::string_view prompt,
+                                       bool /*has_references*/) const {
+        return prompt_tokens(tokenizer, prompt);
+    }
     virtual void text_encoder_inputs(std::span<const int32_t> ids, TensorMap& inputs) const = 0;
 
     // The denoiser's programs: kPrefixProgram keys a prompt's rows [kT, D] (the text encoder's, past `skip`) into
-    // KV slots; kStepProgram reads them and runs a flow step over an image's latent tokens [kT, latent_channels],
-    // output "velocity" [T, latent_channels].
+    // KV slots (or projects text conditioning when bidirectional_denoiser() is true); kStepProgram reads them and runs
+    // a flow step over an image's latent tokens [kT, latent_channels], output "velocity" [T, latent_channels].
+    // Bidirectional edit models also expose kRefPrefixProgram = 2 (projects reference latents into conditioning rows).
     static constexpr size_t kPrefixProgram = 0;
     static constexpr size_t kStepProgram = 1;
+    static constexpr size_t kRefPrefixProgram = 2;
+    static constexpr size_t kImgProjProgram = 3;
     virtual std::vector<graph::Graph> denoiser() const = 0;
+    virtual bool bidirectional_denoiser() const { return false; }
     virtual void prefix_inputs(const HostTensor& rows, TensorMap& inputs) const = 0;
+    virtual void ref_prefix_inputs(const HostTensor& /*ref_latents*/, TensorMap& /*inputs*/) const {
+        fail(spec().arch, ": reference image editing is not supported");
+    }
+    virtual void img_proj_inputs(const HostTensor& /*latents*/, TensorMap& /*inputs*/) const {
+        fail(spec().arch, ": image latent projection is not supported");
+    }
     // A step at flow time `sigma` over `latents` [tokens, latent_channels] of a width x height image, after a prompt
     // of `prompt_rows` rows.
     virtual void step_inputs(int64_t width, int64_t height, int64_t prompt_rows, float sigma, const HostTensor& latents,
                              TensorMap& inputs) const = 0;
+    virtual void bidirectional_step_inputs(int64_t /*width*/, int64_t /*height*/, int64_t /*text_rows*/,
+                                           std::span<const std::pair<int64_t, int64_t>> /*ref_grids*/,
+                                           const HostTensor& /*hidden*/, float /*sigma*/, TensorMap& /*inputs*/) const {
+        fail(spec().arch, ": bidirectional denoiser step is not supported");
+    }
     // The flow schedule for `steps` steps at this size: steps + 1 values, the last 0 (latents += (s[i + 1] - s[i]) *
     // velocity).
     virtual std::vector<float> sigmas(int64_t width, int64_t height, int steps) const = 0;
     // [tokens, latent_channels] of an image of this size.
     virtual Dims latent_shape(int64_t width, int64_t height) const = 0;
+
+    // Optional reference-image editing hooks (used when spec().supports_editing is true).
+    virtual std::pair<int64_t, int64_t> default_edit_size(const image::Image& /*first_ref*/) const {
+        return {spec().default_width, spec().default_height};
+    }
+    virtual std::vector<std::pair<int64_t, int64_t>> prepare_reference_sizes(
+        std::span<const image::Image> /*refs*/) const {
+        return {};
+    }
+    virtual graph::Graph vae_encoder(int64_t /*width*/, int64_t /*height*/) const { return {}; }
+    virtual std::pair<int64_t, int64_t> reference_latent_grid(int64_t width, int64_t height) const {
+        return {height / 32, width / 32};
+    }
+    virtual void postprocess_edit(const std::vector<image::Image>& /*refs*/, bool /*auto_size*/, bool /*snapback*/,
+                                  int64_t& /*width*/, int64_t& /*height*/, std::vector<uint8_t>& /*pixels*/) const {}
 
     // The decoder for one image size as stages (DecoderStage); a stage run in windows reads as many rows as keep its
     // widest value within `band_elements` elements, 0 runs each stage whole.

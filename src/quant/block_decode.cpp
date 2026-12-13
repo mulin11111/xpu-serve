@@ -465,6 +465,18 @@ void q2_0(const uint8_t* b, float* y) {
     }
 }
 
+// NF4 (bitsandbytes NormalFloat-4): f32 absmax, 32 bytes of 4-bit kNf4Table indexes in column order
+// (column 2j in the low nibble of byte j, column 2j + 1 in its high nibble). w = absmax * kNf4Table[q].
+void nf4(const uint8_t* b, float* y) {
+    float d = 0.0f;
+    std::memcpy(&d, b, sizeof(d));
+    const uint8_t* qs = b + 4;
+    for (int j = 0; j < 32; ++j) {
+        y[2 * j] = d * kNf4Table[qs[j] & 0x0F];
+        y[2 * j + 1] = d * kNf4Table[qs[j] >> 4];
+    }
+}
+
 using BlockDecoder = void (*)(const uint8_t* block, float* out);
 
 BlockDecoder decoder(BlockFormat f) {
@@ -513,6 +525,8 @@ BlockDecoder decoder(BlockFormat f) {
             return mxfp4;
         case BlockFormat::Q2_0:
             return q2_0;
+        case BlockFormat::NF4:
+            return nf4;
     }
     fail("unknown block format ", static_cast<int>(f));
 }

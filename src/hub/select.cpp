@@ -6,6 +6,7 @@
 
 #include "io/gguf.h"
 #include "util/error.h"
+#include "util/log.h"
 
 namespace xs::hub {
 
@@ -62,7 +63,8 @@ const std::set<std::string> kOtherWeights = {".bin", ".pt", ".pth", ".ckpt", ".p
 const std::set<std::string> kMedia = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".mp4",
                                       ".mov", ".mp3", ".wav", ".pdf"};
 const std::set<std::string> kSkippedFolders = {"onnx", "openvino", "coreml", "original", "assets", "images",
-                                               "media", "figures", ".eval_results", "eval", "evals", "metrics"};
+                                               "media", "figures", ".eval_results", "eval", "evals", "metrics",
+                                               "magic_prompt_lora"};
 
 struct Candidate {
     std::string path, stem;
@@ -174,6 +176,13 @@ std::string HubSpec::name() const { return quant.empty() ? repo : repo + ":" + q
 HubSpec parse_hub_spec(std::string_view text) {
     HubSpec s;
     std::string rest(text);
+    for (const std::string_view prefix : {"https://huggingface.co/", "http://huggingface.co/", "huggingface.co/"}) {
+        if (rest.rfind(prefix, 0) == 0) {
+            rest.erase(0, prefix.size());
+            break;
+        }
+    }
+    while (!rest.empty() && rest.back() == '/') rest.pop_back();
     if (const size_t colon = rest.find(':'); colon != std::string::npos) {
         s.quant = rest.substr(colon + 1);
         rest.resize(colon);
@@ -189,6 +198,14 @@ HubSpec parse_hub_spec(std::string_view text) {
     if (slash == std::string::npos || slash == 0 || slash + 1 == s.repo.size() ||
         s.repo.find('/', slash + 1) != std::string::npos) {
         fail("'", text, "' is not a Hugging Face repository: org/name, or org/name:QUANT for a GGUF file of it");
+    }
+    // For Ideogram 4.6 dev, only the compact NF4 release is supported (redirect BF16 ref and FP8 aliases).
+    const std::string repo_lo = lower(s.repo);
+    if (repo_lo == "ideogram-ai/ideogram-4.6-dev" || repo_lo == "ideogram-ai/ideogram-4.6-dev-fp8") {
+        log::warn("Ideogram 4.6: only the NF4 checkpoint (ideogram-ai/Ideogram-4.6-dev-nf4) is supported; "
+                  "redirecting '",
+                  s.repo, "' -> 'ideogram-ai/Ideogram-4.6-dev-nf4'");
+        s.repo = "ideogram-ai/Ideogram-4.6-dev-nf4";
     }
     return s;
 }

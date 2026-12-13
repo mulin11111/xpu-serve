@@ -28,6 +28,7 @@
 #include "eval/perplexity.h"
 #include "audio/audio.h"
 #include "image/encode.h"
+#include "image/image.h"
 #include "imagegen/runner.h"
 #include "imagegen/service.h"
 #include "hub/fit_devices.h"
@@ -432,6 +433,20 @@ ImageRequest image_request(const Args& a) {
     r.negative_prompt = a.get("negative-prompt");
     if (a.has("cfg-scale")) r.guidance = static_cast<float>(a.get_double("cfg-scale"));
     if (a.has("seed")) r.seed = static_cast<uint64_t>(a.get_int("seed"));
+    if (a.has("image")) {
+        const std::string list = a.get("image");
+        for (size_t pos = 0; pos <= list.size();) {
+            const size_t comma = std::min(list.find(',', pos), list.size());
+            if (comma > pos) {
+                const std::string path = list.substr(pos, comma - pos);
+                std::ifstream f(path, std::ios::binary);
+                XS_CHECK(f.good(), "cannot read ", path);
+                const std::vector<uint8_t> bytes{std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>()};
+                r.reference_images.push_back(image::decode(bytes));
+            }
+            pos = comma + 1;
+        }
+    }
     return r;
 }
 
@@ -913,13 +928,15 @@ int run_embedding(const Args& a, const std::string& dir) {
     return 0;
 }
 
-// One image from --prompt, written to --out (PNG, or JPEG by the extension).
+// One image from --prompt (and optional --image reference(s) for editing), written to --out (PNG or JPEG).
 int run_image(const Args& a, const std::string& dir) {
-    refuse_flags(a, {"image", "audio", "request", "system", "raw", "think", "max-tokens", "temperature", "top-k",
-                     "top-p"},
+    refuse_flags(a, {"audio", "request", "system", "raw", "think", "max-tokens", "temperature", "top-k", "top-p"},
                  "an image model");
     XS_CHECK(a.has("prompt"), "an image model draws a prompt: --prompt \"...\"");
     auto runner = ImageRunner::create(dir, image_options(a, service_options(a)));
+    if (a.has("image") && !runner->spec().supports_editing) {
+        fail("--image does not apply to this text-to-image model (no editing support)");
+    }
     const ImageResult r = runner->generate(image_request(a));
     const std::string out = a.get("out");
     std::string ext = std::filesystem::path(out).extension().string();

@@ -42,8 +42,11 @@ enum class BlockFormat : uint8_t {
     MXFP4,
     // 64 weights: 2-bit codes (-1, 0, 1, 2) under one scale
     Q2_0,
+    // 64 weights (bitsandbytes NormalFloat-4): f32 absmax + 32 bytes of 4-bit NF4 lookup codes in column order
+    NF4,
 };
-inline constexpr int kBlockFormats = 22;
+inline constexpr int kGgufBlockFormats = 22;
+inline constexpr int kBlockFormats = 23;
 
 struct BlockLayout {
     int32_t bytes = 0;    // of one block
@@ -96,6 +99,8 @@ constexpr BlockLayout block_layout(BlockFormat f) {
             return {17, 32};
         case BlockFormat::Q2_0:
             return {18, 64};
+        case BlockFormat::NF4:
+            return {36, 64};
     }
     return {};
 }

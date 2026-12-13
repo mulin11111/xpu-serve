@@ -37,12 +37,14 @@ struct ImageRunnerOptions {
 struct ImageRequest {
     std::string prompt;
     std::string negative_prompt;  // read with guidance above 1
-    int64_t width = 0;            // 0: the model's default size
+    int64_t width = 0;            // 0: the model's default size (or snapped first reference image size for edits)
     int64_t height = 0;
     int steps = 0;       // 0: the model's default
     float guidance = 0;  // the true CFG scale; 0: the model's default
     uint64_t seed = 0;
     const HostTensor* noise = nullptr;  // the initial latents [tokens, latent_channels], for reproducing a reference
+    std::vector<image::Image> reference_images;  // 1+ images for image editing (empty: text-to-image)
+    bool snapback = true;                        // preserve unedited regions on reference-size edits when supported
 };
 
 struct ImageTiming {
@@ -80,7 +82,7 @@ public:
     // A generation; the request goes through resolve_image_request first.
     ImageResult generate(const ImageRequest& request);
     // The text encoder's rows of a prompt the denoiser reads (past the template's system turn) [N, D], and its ids.
-    HostTensor encode(std::string_view prompt, std::vector<int32_t>* ids = nullptr);
+    HostTensor encode(std::string_view prompt, std::vector<int32_t>* ids = nullptr, bool has_references = false);
     // A generation of `steps` steps at this size, run to compile and warm the programs it uses. Returns its ms.
     double warm_up(int64_t width, int64_t height, int steps);
 
@@ -91,6 +93,7 @@ private:
         std::unique_ptr<Session> session;  // the stages' programs in order
     };
     Decoder& decoder(int64_t width, int64_t height, double* compile_ms);
+    Session& vae_encoder(int64_t width, int64_t height);
 
     std::unique_ptr<ImageModel> model_;
     ImageModelSpec spec_;  // the model's, under ImageRunnerOptions::model_id
@@ -100,6 +103,7 @@ private:
     std::unique_ptr<Session> text_;
     std::unique_ptr<Session> denoiser_;
     std::list<std::pair<std::pair<int64_t, int64_t>, Decoder>> decoders_;  // most recent first
+    std::list<std::pair<std::pair<int64_t, int64_t>, std::unique_ptr<Session>>> encoders_;
 };
 
 // The decoder's stages (ImageModel::decoder) compiled in `session` as its programs in order, run over `latents`: a
