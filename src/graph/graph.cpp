@@ -43,6 +43,7 @@ std::string_view op_name(OpKind kind) {
         case OpKind::Sigmoid: return "Sigmoid";
         case OpKind::Silu: return "Silu";
         case OpKind::Softplus: return "Softplus";
+        case OpKind::LeakyRelu: return "LeakyRelu";
         case OpKind::Clamp: return "Clamp";
         case OpKind::SignedSqrt: return "SignedSqrt";
         case OpKind::RmsNorm: return "RmsNorm";
@@ -76,6 +77,7 @@ std::string_view op_name(OpKind kind) {
         case OpKind::Snake: return "Snake";
         case OpKind::Sample: return "Sample";
         case OpKind::Candidates: return "Candidates";
+        case OpKind::BiLstm: return "BiLstm";
         case OpKind::SparseAttention: return "SparseAttention";
         case OpKind::GatedStreamRead: return "GatedStreamRead";
         case OpKind::GatedStreamWrite: return "GatedStreamWrite";
@@ -540,6 +542,10 @@ Value Graph::sigmoid(Value x) { return elementwise_unary(OpKind::Sigmoid, x, {})
 Value Graph::silu(Value x) { return elementwise_unary(OpKind::Silu, x, {}); }
 Value Graph::softplus(Value x) { return elementwise_unary(OpKind::Softplus, x, {}); }
 
+Value Graph::leaky_relu(Value x, float negative_slope) {
+    return elementwise_unary(OpKind::LeakyRelu, x, ScaleAttrs{negative_slope});
+}
+
 Value Graph::clamp(Value x, float lo, float hi) {
     XS_CHECK(!std::isnan(lo) && !std::isnan(hi) && lo <= hi, "clamp bounds [", lo, ", ", hi, "] are invalid at ",
              where(x));
@@ -683,6 +689,12 @@ Value Graph::l2_clip(Value x, float threshold, float eps) {
     return elementwise_unary(OpKind::L2Clip, x, L2ClipAttrs{threshold, eps});
 }
 
+Value Graph::layer_norm(Value x, float eps) {
+    const Dims& xs = type(x).shape;
+    XS_CHECK(!xs.empty(), "layer_norm of a scalar at ", where(x));
+    return add_node(OpKind::LayerNorm, {x}, NormAttrs{eps}, {TensorType{DType::F32, xs}}, "layer_norm");
+}
+
 Value Graph::layer_norm(Value x, Value weight, Value bias, float eps) {
     const Dims& xs = type(x).shape;
     for (const Value p : {weight, bias}) {
@@ -748,8 +760,12 @@ MhcMaps Graph::mhc_route(Value z, Value bias, int64_t streams, int iterations) {
 Value Graph::conv2d(Value x, Value w, Value bias, const Conv2dAttrs& a) {
     const Dims& xs = type(x).shape;
     const Dims& ws = type(w).shape;
-    XS_CHECK(is_float(type(x).dtype) && xs.size() == 4 && !is_symbol(xs[1]) && !is_symbol(xs[2]) && !is_symbol(xs[3]),
-             "conv2d x must be floats [N, C, H, W] (N may be symbolic), got ", shape_to_string(xs), " at ", where(x));
+    const bool dynamic_1d = xs.size() == 4 && xs[2] == 1 && xs[3] == kT && a.stride_w == 1 && a.upsample == 1 &&
+                            a.pad_left + a.pad_right == a.dilation_w * (ws[3] - 1);
+    XS_CHECK(is_float(type(x).dtype) && xs.size() == 4 && !is_symbol(xs[1]) && !is_symbol(xs[2]) &&
+                 (!is_symbol(xs[3]) || dynamic_1d),
+             "conv2d x must be floats [N, C, H, W] (N may be symbolic, or W=kT for same-length 1-D conv), got ",
+             shape_to_string(xs), " at ", where(x));
     XS_CHECK(is_float(type(w).dtype) && ws.size() == 4, "conv2d w must be floats [O, C / groups, KH, KW], got ",
              shape_to_string(ws), " at ", where(w));
     XS_CHECK(a.groups >= 1 && xs[1] % a.groups == 0 && ws[0] % a.groups == 0 && ws[1] == xs[1] / a.groups,
@@ -758,10 +774,11 @@ Value Graph::conv2d(Value x, Value w, Value bias, const Conv2dAttrs& a) {
     XS_CHECK(a.stride_h >= 1 && a.stride_w >= 1 && a.dilation_h >= 1 && a.dilation_w >= 1 && a.pad_top >= 0 &&
                  a.pad_bottom >= 0 && a.pad_left >= 0 && a.pad_right >= 0 && a.upsample >= 1,
              "conv2d strides, dilations and the upsampling factor must be positive and paddings not negative");
-    const int64_t h = xs[2] * a.upsample, w_in = xs[3] * a.upsample;
+    const int64_t h = xs[2] * a.upsample;
     const int64_t ho = (h + a.pad_top + a.pad_bottom - a.dilation_h * (ws[2] - 1) - 1) / a.stride_h + 1;
-    const int64_t wo = (w_in + a.pad_left + a.pad_right - a.dilation_w * (ws[3] - 1) - 1) / a.stride_w + 1;
-    XS_CHECK(ho >= 1 && wo >= 1, "conv2d of a ", ws[2], "x", ws[3], " kernel over ", xs[2], "x", xs[3],
+    const int64_t wo =
+        dynamic_1d ? kT : (xs[3] * a.upsample + a.pad_left + a.pad_right - a.dilation_w * (ws[3] - 1) - 1) / a.stride_w + 1;
+    XS_CHECK(ho >= 1 && (dynamic_1d || wo >= 1), "conv2d of a ", ws[2], "x", ws[3], " kernel over ", xs[2], "x", xs[3],
              " (padded) leaves no output at ", where(x));
     std::vector<Value> inputs{x, w};
     if (bias.valid()) {
@@ -771,6 +788,30 @@ Value Graph::conv2d(Value x, Value w, Value bias, const Conv2dAttrs& a) {
     }
     return add_node(OpKind::Conv2d, std::move(inputs), a, {TensorType{DType::F32, Dims{xs[0], ws[0], ho, wo}}},
                     "conv2d");
+}
+
+Value Graph::bilstm(Value x, Value w_ih, Value w_hh, Value b_ih, Value b_hh, Value w_ih_r, Value w_hh_r, Value b_ih_r,
+                    Value b_hh_r) {
+    const Dims& xs = type(x).shape;
+    XS_CHECK(is_float(type(x).dtype) && xs.size() == 2 && !is_symbol(xs[1]), "bilstm x must be floats [T, I], got ",
+             shape_to_string(xs), " at ", where(x));
+    const int64_t in_dim = xs[1];
+    const Dims& ws = type(w_hh).shape;
+    XS_CHECK(is_float(type(w_hh).dtype) && ws.size() == 2 && ws[0] == 4 * ws[1] && ws[1] >= 1,
+             "bilstm w_hh must be floats [4H, H], got ", shape_to_string(ws), " at ", where(w_hh));
+    const int64_t h = ws[1];
+    for (const Value v : {w_ih, w_ih_r}) {
+        XS_CHECK(is_float(type(v).dtype) && type(v).shape == (Dims{4 * h, in_dim}), "bilstm w_ih must be [", 4 * h,
+                 ", ", in_dim, "], got ", shape_to_string(type(v).shape), " at ", where(v));
+    }
+    XS_CHECK(is_float(type(w_hh_r).dtype) && type(w_hh_r).shape == (Dims{4 * h, h}), "bilstm w_hh_r must be [", 4 * h,
+             ", ", h, "], got ", shape_to_string(type(w_hh_r).shape), " at ", where(w_hh_r));
+    for (const Value v : {b_ih, b_hh, b_ih_r, b_hh_r}) {
+        XS_CHECK(is_float(type(v).dtype) && type(v).shape == (Dims{4 * h}), "bilstm bias must be [", 4 * h, "], got ",
+                 shape_to_string(type(v).shape), " at ", where(v));
+    }
+    return add_node(OpKind::BiLstm, {x, w_ih, w_hh, b_ih, b_hh, w_ih_r, w_hh_r, b_ih_r, b_hh_r}, {},
+                    {TensorType{DType::F32, Dims{xs[0], 2 * h}}}, "bilstm");
 }
 
 namespace {
@@ -1317,6 +1358,7 @@ void Graph::validate_segments() const {
                 break;
             case OpKind::PrevRow:
             case OpKind::KvRead:
+            case OpKind::BiLstm:
                 refuse(i, "has no ", op_name(n.kind), ": it reads across the step's rows");
                 break;
             case OpKind::Slice:

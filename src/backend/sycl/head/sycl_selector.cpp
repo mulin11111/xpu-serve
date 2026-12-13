@@ -625,4 +625,92 @@ void gather_dot(sycl::queue& q, const float* x, const SelectorTable& w, const in
     }
 }
 
+void mtp_prep(sycl::queue& q, const SelectorTable& embed, const int32_t* ids, const float* w_e, float eps_e,
+              const float* hidden_buf, int64_t buf_rows, const int32_t* hidden_at, const float* w_h, float eps_h,
+              float* out, int64_t rows, int64_t width) {
+    XS_CHECK(rows >= 1 && width >= 1, "mtp_prep: bad shape rows=", rows, " width=", width);
+    constexpr int kWg = 256;
+    const SelectorTable e_tbl = embed;
+    const size_t total_wgs = static_cast<size_t>(rows * 2);
+    syclex::submit(q, [&](sycl::handler& h) {
+        sycl::local_accessor<float, 1> tmp(sycl::range<1>(static_cast<size_t>(width)), h);
+        syclex::nd_launch(h, sycl::nd_range<1>(total_wgs * kWg, kWg),
+                          [=](sycl::nd_item<1> it) [[sycl::reqd_sub_group_size(kSubGroup)]] {
+            const auto group = it.get_group();
+            const auto wg = static_cast<int64_t>(it.get_group(0));
+            const auto lid = static_cast<int64_t>(it.get_local_id(0));
+            const int64_t t = wg >> 1;
+            const bool is_hidden = (wg & 1) != 0;
+            float* buf = tmp.template get_multi_ptr<sycl::access::decorated::no>().get();
+
+            float sq = 0.0f;
+            if (!is_hidden) {
+                const int64_t row = static_cast<int64_t>(ids[t]);
+                if (e_tbl.dtype == DType::F32) {
+                    const float* src = static_cast<const float*>(e_tbl.data) + row * width;
+                    for (int64_t d = lid; d < width; d += kWg) {
+                        const float v = src[d];
+                        buf[d] = v;
+                        sq += v * v;
+                    }
+                } else if (e_tbl.dtype == DType::F16) {
+                    const half* src = static_cast<const half*>(e_tbl.data) + row * width;
+                    for (int64_t d = lid; d < width; d += kWg) {
+                        const float v = static_cast<float>(src[d]);
+                        buf[d] = v;
+                        sq += v * v;
+                    }
+                } else {
+                    const QuantWeight& qw = e_tbl.quant;
+                    const int64_t groups = width / qw.group;
+                    if (!qw.q4) {
+                        const uint8_t* codes = qw.codes + row * width;
+                        const half* scales = qw.scales + row * groups;
+                        for (int64_t d = lid; d < width; d += kWg) {
+                            const float s = static_cast<float>(scales[d / qw.group]);
+                            const float in = qw.input_scales != nullptr ? qw.input_scales[d] : 1.0f;
+                            const float v = s * static_cast<float>(static_cast<int8_t>(codes[d])) * in;
+                            buf[d] = v;
+                            sq += v * v;
+                        }
+                    } else {
+                        const uint8_t* codes = qw.codes + (row * width) / 2;
+                        const half* scales = qw.scales + row * groups;
+                        const half* biases = qw.biases != nullptr ? qw.biases + row * groups : nullptr;
+                        for (int64_t d = lid; d < width; d += kWg) {
+                            const int64_t g = d / qw.group;
+                            const float s = static_cast<float>(scales[g]);
+                            const float in = qw.input_scales != nullptr ? qw.input_scales[d] : 1.0f;
+                            const uint8_t byte = codes[d / 2];
+                            const int code = (d & 1) == 0 ? (byte & 0x0F) : (byte >> 4);
+                            const float v = biases == nullptr
+                                                ? s * static_cast<float>(code - 8) * in
+                                                : (s * static_cast<float>(code) + static_cast<float>(biases[g])) * in;
+                            buf[d] = v;
+                            sq += v * v;
+                        }
+                    }
+                }
+            } else {
+                const int64_t slot = static_cast<int64_t>(hidden_at[t]);
+                const bool valid = slot >= 0 && slot < buf_rows;
+                const float* src = valid ? hidden_buf + slot * width : nullptr;
+                for (int64_t d = lid; d < width; d += kWg) {
+                    const float v = valid ? src[d] : 0.0f;
+                    buf[d] = v;
+                    sq += v * v;
+                }
+            }
+
+            const float sum_sq = sycl::reduce_over_group(group, sq, sycl::plus<float>());
+            const float inv = sycl::rsqrt(sum_sq / static_cast<float>(width) + (is_hidden ? eps_h : eps_e));
+            const float* w = is_hidden ? w_h : w_e;
+            float* dst = out + t * (2 * width) + (is_hidden ? width : 0);
+            for (int64_t d = lid; d < width; d += kWg) {
+                dst[d] = buf[d] * inv * w[d];
+            }
+        });
+    });
+}
+
 }  // namespace xs::sycl_be

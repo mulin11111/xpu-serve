@@ -98,9 +98,21 @@ std::unique_ptr<SpeechRunner> SpeechRunner::create(const std::filesystem::path& 
     r->spec_ = r->model_->spec();
     if (!o.model_id.empty()) r->spec_.id = o.model_id;
     if (o.max_context > 0) r->spec_.max_context = std::min(r->spec_.max_context, o.max_context);
-    r->tokenizer_ = tok::Tokenizer::load(dir / r->spec_.tokenizer_dir);
     r->backend_ = make_backend(o.backend);
     const std::vector<graph::Graph> programs = r->model_->programs();
+    if (r->spec_.non_autoregressive) {
+        Timer t;
+        SessionOptions so = o.session;
+        so.max_context = r->spec_.max_context;
+        std::vector<const graph::Graph*> ptrs;
+        ptrs.reserve(programs.size());
+        for (const graph::Graph& g : programs) ptrs.push_back(&g);
+        r->lm_ = r->backend_->compile(ptrs, r->model_->weights(), so);
+        log::info("speech model ", r->spec_.id, ": compiled ", programs.size(), " programs in ",
+                  static_cast<int64_t>(t.elapsed_ms()), " ms");
+        return r;
+    }
+    r->tokenizer_ = tok::Tokenizer::load(dir / r->spec_.tokenizer_dir);
     XS_CHECK(programs.size() == 5, "speech: a model of ", programs.size(), " programs");
     Timer t;
     SessionOptions lm = o.session;
@@ -188,6 +200,22 @@ std::vector<float> SpeechRunner::decode(std::span<const int32_t> codes) {
 SpeechResult SpeechRunner::generate(const SpeechRequest& req, const AudioSink& sink) {
     Timer total;
     SpeechResult res;
+    if (spec_.non_autoregressive) {
+        if (!req.references.empty()) {
+            throw SpeechRefused(str_cat(spec_.id, " has no voice cloning; pick a built-in voice"));
+        }
+        SpeechModel::SynthesisResult sr =
+            model_->synthesize(*lm_, req.text, req.voice, req.speed, req.sampling.seed, sink);
+        res.audio = std::move(sr.audio);
+        res.frames = sr.frames;
+        res.text_tokens = sr.text_tokens;
+        res.timing.prefill_ms = sr.text_ms;
+        res.timing.generate_ms = sr.prosody_ms;
+        res.timing.codec_ms = sr.decoder_ms;
+        res.timing.first_audio_ms = sr.first_audio_ms;
+        res.timing.total_ms = total.elapsed_ms();
+        return res;
+    }
     const int64_t n_cb = spec_.codebooks;
     const size_t most = static_cast<size_t>(std::max(1, spec_.max_speakers));
     if (req.references.size() > most) {

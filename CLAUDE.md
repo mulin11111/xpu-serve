@@ -806,8 +806,10 @@ Hugging Face safetensors (8.1 first, if it does not).
   of a decode step to the verify, and two drafts a round are the default. Its GGUF files import in Unsloth's layout
   (`inkling2`, with the drafter's file) and in mainline llama.cpp's (`inkling2_loop`: AtomicChat's files, Unsloth's
   `Mainline_Support` copies); a LoRA adapter file (`general.type` adapter) is refused by name.
-- Text to speech: Fish Audio S2 Pro only (its release, and ggml-org's GGUF files with their mmproj). A voice per
-  speaker (arrays of `voice`, `ref_audio`, `ref_text`) goes beyond vLLM-Omni's API. One request at a
+- Text to speech: Fish Audio S2 Pro (its release, and ggml-org's GGUF files with their mmproj; dual-autoregressive 44.1 kHz
+  with voice cloning and a voice per speaker) and **Kokoro-82M** (`hexgrad/Kokoro-82M`, non-autoregressive StyleTTS 2 +
+  iSTFTNet 24 kHz via `kokoro-v1_0.pth` + `voices/*.pt`, 54 built-in voices + blending, native `speed`, embedded Misaki
+  US/GB G2P; 39 ms on Arc B390 / 44 ms on Arc Pro B60 for 4.45 s audio, RTF 0.009–0.010). One request at a
   time (vLLM-Omni batches four); no `/v1/audio/speech/stream` WebSocket (text arriving in pieces), batch endpoint or
   word timestamps; a reference clip as a data: URL only (no http(s) or file:// fetch); at most 30 s of it. The code
   predictor (nine steps in one program, each reading its 0.8 GB in BF16: bandwidth-bound) is 20.6 ms of a frame,
@@ -1012,7 +1014,9 @@ this order once it is done:
 - **Tensor parallelism (TP2) on two GPUs** (both cards on every layer with Level Zero IPC mailboxes; TODO.md):
   parked for later (major rework); `--group 64 / 128` q4 defaults also parked for now.
 - **Models asked for later:** TODO.md's model table rows marked Later (Granite Docling v2 2B, Cohere Transcribe 2.0
-  and its nano, Kokoro 82M, Ideogram 4.6 dev NF4, ZAYA1.5-8B-Diffusion); enable one only when asked.
+  and its nano, Ideogram 4.6 dev NF4); enable one only when asked. Whenever a new model is enabled, **always** add it to
+  both `README.md` (Supported models table + What is supported) and `model_recipes.md` (TOC + full recipe with reference
+  and optimized commands, parity, and measured numbers).
 
 ## 12. Kernel Lab (`tools/kernel_lab/` — `sycl-bench` + Agentic Kernel Optimizer)
 

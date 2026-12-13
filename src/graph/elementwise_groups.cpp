@@ -19,6 +19,7 @@ bool elementwise_op(OpKind kind) {
         case OpKind::Sigmoid:
         case OpKind::Silu:
         case OpKind::Softplus:
+        case OpKind::LeakyRelu:
         case OpKind::Clamp:
         case OpKind::SignedSqrt:
             return true;

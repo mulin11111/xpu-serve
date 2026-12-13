@@ -74,6 +74,7 @@ APIs look; the numbers live here.
   - [nomic-embed-text-v1.5](#nomic-embed-text-v15)
 - [Text to speech](#text-to-speech)
   - [Fish Audio S2 Pro](#fish-audio-s2-pro)
+  - [Kokoro-82M](#kokoro-82m)
 - [Robot policy](#robot-policy)
   - [π0.5](#π05)
   - [SmolVLA](#smolvla)
@@ -3020,6 +3021,50 @@ convolutions running over the longest clip (30 s).
   the predictor's keys in f32, a slot in f16), the same distribution. Greedy frames still equal fish-speech's.
 - Next: a q8 predictor (half the bytes; opt-in, as the publishers keep it in BF16), the codec's 1-D convolutions on a
   kernel of their own (now the generic im2col path), buckets for the reference encoder (TODO.md).
+
+### Kokoro-82M
+
+`hexgrad/Kokoro-82M` (Apache-2.0, 82M parameters, StyleTTS 2 + iSTFTNet, 24 kHz): non-autoregressive text-to-speech
+running straight from the upstream PyTorch checkpoint (`kokoro-v1_0.pth`, 313 MB) and `voices/*.pt` style packs (54
+voices via `-hf hexgrad/Kokoro-82M`). Includes an embedded zero-dependency C++ Misaki US/GB English G2P engine (with
+`/phoneme/` passthrough for raw IPA), native `speed` control (`--speed` / `"speed"`), and comma-separated voice
+blending (`--voice af_heart,af_bella`).
+
+**Reference (f32 precision):**
+```bash
+xpu-serve serve -hf hexgrad/Kokoro-82M --device GPU.0 --precision f32
+```
+
+**Optimized (f16 XMX precision — default; 155 MiB GPU weights, >100× real-time):**
+```bash
+xpu-serve serve -hf hexgrad/Kokoro-82M --device GPU.0
+xpu-serve run   -hf hexgrad/Kokoro-82M --device GPU.0 --voice af_heart --prompt "Hello world!" --out hello.wav
+xpu-serve bench -hf hexgrad/Kokoro-82M --device GPU.0 --voice af_heart --runs 5 --warmup 2
+```
+
+Measured (p50 of 5 runs after 2 warmup runs, streamed, seed 42, voice `af_heart`):
+
+| Device, precision | Utterance | Audio | Total latency | Real-time factor | Speedup vs real-time | Prefill (`kTextDur`) | Prosody + DSP | Decoder + iSTFT |
+|---|---|---|---|---|---|---|---|---|
+| **Arc B390 iGPU** (`ptl-86`), f16 | 12-word sentence | 4.45 s | **39 ms** | **0.009** | **114×** | 6.3 ms | 5.3 ms | 27 ms |
+| **Arc B390 iGPU** (`ptl-86`), f16 | 23-word sentence | 11.12 s | **105 ms** | **0.009** | **106×** | 14.2 ms | 13.3 ms | 78 ms |
+| **Arc B390 iGPU** (`ptl-86`), f32 | 12-word sentence | 4.45 s | **101 ms** | **0.023** | **44×** | 11.6 ms | 7.1 ms | 82 ms |
+| **Arc Pro B60** (24 GB), f16 | 12-word sentence | 4.45 s | **44 ms** | **0.010** | **101×** | 7.0 ms | 7.1 ms | 29 ms |
+| **Arc Pro B60** (24 GB), f16 | 23-word sentence | 11.12 s | **110 ms** | **0.010** | **101×** | 15.5 ms | 17.8 ms | 74 ms |
+| **Arc Pro B60** (24 GB), f32 | 12-word sentence | 4.45 s | **96 ms** | **0.022** | **46×** | 12.7 ms | 12.5 ms | 70 ms |
+
+- **Why Arc B390 iGPU (`39 ms`) beats discrete Arc Pro B60 (`44 ms`):** Kokoro runs 7 lightweight dynamic-length
+  programs (`155 MiB` total weights); unified memory eliminates PCIe host-device copies between stages while direct
+  implicit-GEMM 1D XMX convolutions (`sycl_conv1d_xmx.cpp`) keep DRAM traffic minimal.
+- **SYCL optimizations applied (3.64× speedup from initial 160 ms → 44 ms on B60):**
+  1. Direct implicit-GEMM 1D XMX DPAS conv (`sycl_conv1d_xmx.cpp`: arbitrary `kw` & `dilation`, even/odd `L`, zero `im2col` traffic; `kGenPost` 25 convs `59.1 ms → 5.97 ms`, **9.9× faster**).
+  2. Fused `AdaIN1d (+ Snake | LeakyRelu)` (`instance_norm_adain` + `plan_adain`: `12.9 ms → 1.84 ms` on `kGenPost`).
+  3. Double-buffered 1-barrier 128-bit vectorized `BiLstm` (`sycl_lstm.cpp`: `7.48 ms → 2.40 ms` on `F=178`).
+  4. Zero-alloc parallel SplitMix64/Box-Muller `SourceModuleHnNSF` + Hermitian-symmetric STFT/iSTFT (`kokoro_dsp.cpp`: `55 ms → ~6 ms`).
+- **Parity & quality:** Exact duration/frame match (`62/62` frames on `həlˈO wˈɜɹld!`) vs upstream `hexgrad/kokoro`
+  PyTorch fp32 (`cpu-ref` vs `sycl f32` waveform cosine `0.9996`, SNR `30.9 dB`; `sycl f32` vs `f16` cosine `0.9985`,
+  SNR `25.2 dB`; zero-noise vs PyTorch cosine `0.9918` / `0.9866`, within `atan2` unvoiced-bin sensitivity); unit test
+  `kokoro` ops GPU vs `cpu-ref` max err `2.75e-4`; generated English `f16` WAV transcribed cleanly by `Qwen3-ASR-1.7B`.
 
 ## Robot policy
 

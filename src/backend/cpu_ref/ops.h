@@ -75,7 +75,11 @@ HostTensor sample(const HostTensor& logits, const HostTensor& draws);
 // the draw in f64 in index order, as the host's Sampler computes them.
 std::vector<HostTensor> candidates(const HostTensor& logits, const HostTensor& draws, int64_t k);
 HostTensor reduce_sum(const HostTensor& x, int axis);
-HostTensor layer_norm(const HostTensor& x, const HostTensor& weight, const HostTensor& bias, float eps);
+HostTensor layer_norm(const HostTensor& x, const HostTensor* weight, const HostTensor* bias, float eps);
+HostTensor leaky_relu(const HostTensor& x, float negative_slope);
+HostTensor bilstm(ThreadPool& pool, const HostTensor& x, const HostTensor& w_ih, const HostTensor& w_hh,
+                  const HostTensor& b_ih, const HostTensor& b_hh, const HostTensor& w_ih_r, const HostTensor& w_hh_r,
+                  const HostTensor& b_ih_r, const HostTensor& b_hh_r);
 // Any dtype; the parts agree off the axis.
 HostTensor concat(const std::vector<HostTensor>& parts, int axis);
 // x [T, K] or [T, S, K], w [E, N, K], idx [T, S] int -> [T, S, N].

@@ -1,0 +1,15 @@
+Third-party notices for xpu-serve
+===================================
+
+Misaki English G2P lexicons (`src/models/kokoro/kokoro_lexicon_data.cpp`)
+-------------------------------------------------------------------------
+The compressed US and GB English pronunciation dictionaries embedded in
+`src/models/kokoro/kokoro_lexicon_data.cpp` (`us_gold.json` and `gb_gold.json`)
+are derived from the Misaki G2P project (https://github.com/hexgrad/misaki),
+licensed under the Apache License, Version 2.0:
+
+  Copyright hexgrad / Misaki contributors
+  Licensed under the Apache License, Version 2.0 (the "License");
+  you may not use this file except in compliance with the License.
+  You may obtain a copy of the License at
+      http://www.apache.org/licenses/LICENSE-2.0

@@ -393,6 +393,8 @@ SpeechRequest speech_request(const Args& a, const SpeechModelSpec& spec, SpeechR
     if (a.has("top-k")) r.sampling.top_k = a.get_int("top-k");
     if (a.has("seed")) r.sampling.seed = static_cast<uint64_t>(std::stoull(a.get("seed")));
     if (a.has("max-frames")) r.max_frames = a.get_int("max-frames");
+    if (a.has("voice")) r.voice = a.get("voice");
+    if (a.has("speed")) r.speed = a.get_double("speed");
     XS_CHECK(a.has("voice-audio") == a.has("voice-text"),
              "voice cloning takes both --voice-audio (a clip) and --voice-text (its transcript)");
     if (a.has("voice-audio")) {
@@ -965,6 +967,8 @@ int cmd_run(const std::vector<std::string>& argv) {
         .value("out", "image models: the image file to write (.png or .jpg); speech models: a .wav (out.wav)",
                "out.png")
         .value("max-frames", "speech models: the most frames of audio (2048 samples each), default the model's")
+        .value("voice", "speech models: built-in voice name (e.g. af_heart, bf_emma, or comma-separated blend)")
+        .value("speed", "speech models: speaking speed multiplier (default: 1.0)")
         .value("voice-audio", "speech models: a clip of the voice to clone (WAV, MP3, FLAC), with --voice-text")
         .value("voice-text", "speech models: the transcript of --voice-audio")
         .value("negative-prompt", "image models: what to steer away from (with --cfg-scale above 1)")
@@ -1439,6 +1443,8 @@ int cmd_bench(const std::vector<std::string>& argv) {
         .value("logprobs", "language models: each generated token's log-probability and this many of the most likely "
                "tokens' (default: none)")
         .value("max-frames", "speech models: the most frames of audio")
+        .value("voice", "speech models: built-in voice name (e.g. af_heart, bf_emma, or comma-separated blend)")
+        .value("speed", "speech models: speaking speed multiplier (default: 1.0)")
         .value("voice-audio", "speech models: a clip of the voice to clone, with --voice-text")
         .value("voice-text", "speech models: the transcript of --voice-audio")
         .value("warmup", "policies and embedding models: untimed runs after compiling", "3")

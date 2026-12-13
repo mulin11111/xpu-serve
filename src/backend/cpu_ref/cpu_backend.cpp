@@ -550,6 +550,8 @@ class CpuProgram {
                 return {cpu_ref::silu(f32(0))};
             case OpKind::Softplus:
                 return {cpu_ref::softplus(f32(0))};
+            case OpKind::LeakyRelu:
+                return {cpu_ref::leaky_relu(f32(0), std::get<graph::ScaleAttrs>(n.attrs).factor)};
             case OpKind::SignedSqrt:
                 return {cpu_ref::signed_sqrt(f32(0), std::get<graph::NormAttrs>(n.attrs).eps)};
             case OpKind::Clamp: {
@@ -673,8 +675,15 @@ class CpuProgram {
                 }
                 return {cpu_ref::attention(*pool_, f32(0), f32(1), f32(2), a)};
             }
-            case OpKind::LayerNorm:
-                return {cpu_ref::layer_norm(f32(0), f32(1), f32(2), std::get<graph::NormAttrs>(n.attrs).eps)};
+            case OpKind::LayerNorm: {
+                const float eps = std::get<graph::NormAttrs>(n.attrs).eps;
+                if (n.inputs.size() == 1) return {cpu_ref::layer_norm(f32(0), nullptr, nullptr, eps)};
+                const HostTensor w = f32(1), b = f32(2);
+                return {cpu_ref::layer_norm(f32(0), &w, &b, eps)};
+            }
+            case OpKind::BiLstm:
+                return {cpu_ref::bilstm(*pool_, f32(0), f32(1), f32(2), f32(3), f32(4), f32(5), f32(6), f32(7),
+                                        f32(8))};
             case OpKind::Concat: {
                 std::vector<HostTensor> parts;
                 for (size_t k = 0; k < n.inputs.size(); ++k)

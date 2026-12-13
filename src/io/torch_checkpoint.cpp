@@ -446,7 +446,12 @@ TorchCheckpoint::TorchCheckpoint(const std::filesystem::path& path, const std::s
                  ": a big-endian checkpoint");
     }
     P root = Unpickler(entries.at(pkl), entries, prefix, where).run();
-    XS_CHECK(root->kind == Obj::Kind::Dict, where, ": the pickled object is not a dict");
+    if (root->kind == Obj::Kind::Tensor) {
+        XS_CHECK(key.empty(), where, ": key '", key, "' requested from a single-tensor checkpoint");
+        tensors_[""] = root->tensor;
+        return;
+    }
+    XS_CHECK(root->kind == Obj::Kind::Dict, where, ": the pickled object is not a dict or tensor");
     if (!key.empty()) {
         for (const auto& [k, v] : root->dict) {
             if (k->kind == Obj::Kind::Str && k->s == key && v->kind == Obj::Kind::Dict) root = v;
@@ -454,8 +459,18 @@ TorchCheckpoint::TorchCheckpoint(const std::filesystem::path& path, const std::s
     }
     for (const auto& [k, v] : root->dict) {
         XS_CHECK(k->kind == Obj::Kind::Str, where, ": a state dict key that is not a string");
-        XS_CHECK(v->kind == Obj::Kind::Tensor, where, ": '", k->s, "' is not a tensor");
-        tensors_[k->s] = v->tensor;
+        if (v->kind == Obj::Kind::Tensor) {
+            tensors_[k->s] = v->tensor;
+        } else if (v->kind == Obj::Kind::Dict) {
+            for (const auto& [sk, sv] : v->dict) {
+                XS_CHECK(sk->kind == Obj::Kind::Str, where, ": a nested state dict key under '", k->s,
+                         "' that is not a string");
+                XS_CHECK(sv->kind == Obj::Kind::Tensor, where, ": '", k->s, ".", sk->s, "' is not a tensor");
+                tensors_[k->s + "." + sk->s] = sv->tensor;
+            }
+        } else {
+            fail(where, ": '", k->s, "' is not a tensor or state dict");
+        }
     }
 }
 

@@ -254,6 +254,10 @@ HostTensor softplus(const HostTensor& x) {
     });
 }
 
+HostTensor leaky_relu(const HostTensor& x, float negative_slope) {
+    return map_unary(x, [negative_slope](float v) { return v >= 0.0f ? v : v * negative_slope; });
+}
+
 HostTensor signed_sqrt(const HostTensor& x, float eps) {
     return map_unary(x, [eps](float v) {
         const double d = v;
@@ -748,9 +752,11 @@ HostTensor attention(ThreadPool& pool, const HostTensor& q, const HostTensor& k_
     return out;
 }
 
-HostTensor layer_norm(const HostTensor& x, const HostTensor& weight, const HostTensor& bias, float eps) {
+HostTensor layer_norm(const HostTensor& x, const HostTensor* weight, const HostTensor* bias, float eps) {
     check_f32(x, "layer_norm x");
     const int64_t width = x.shape().back();
+    const float* wp = weight != nullptr ? weight->data<float>() : nullptr;
+    const float* bp = bias != nullptr ? bias->data<float>() : nullptr;
     HostTensor out(DType::F32, x.shape());
     for (int64_t r = 0; r < x.numel() / width; ++r) {
         const float* in = x.data<float>() + r * width;
@@ -763,8 +769,11 @@ HostTensor layer_norm(const HostTensor& x, const HostTensor& weight, const HostT
         for (int64_t i = 0; i < width; ++i)
             var += (in[i] - mean) * (in[i] - mean);
         const double inv = 1.0 / std::sqrt(var / static_cast<double>(width) + eps);
-        for (int64_t i = 0; i < width; ++i)
-            o[i] = static_cast<float>((in[i] - mean) * inv * weight.data<float>()[i] + bias.data<float>()[i]);
+        for (int64_t i = 0; i < width; ++i) {
+            double v = (in[i] - mean) * inv;
+            if (wp != nullptr) v = v * wp[i] + bp[i];
+            o[i] = static_cast<float>(v);
+        }
     }
     return out;
 }
@@ -1193,6 +1202,51 @@ HostTensor stream_mix(const HostTensor& m, const HostTensor& x, const HostTensor
             }
         }
     }
+    return out;
+}
+
+HostTensor bilstm(ThreadPool& pool, const HostTensor& x, const HostTensor& w_ih, const HostTensor& w_hh,
+                  const HostTensor& b_ih, const HostTensor& b_hh, const HostTensor& w_ih_r, const HostTensor& w_hh_r,
+                  const HostTensor& b_ih_r, const HostTensor& b_hh_r) {
+    check_f32(x, "bilstm x");
+    const int64_t T = x.dim(0);
+    const int64_t H = w_hh.dim(1);
+    const int64_t H4 = 4 * H;
+    HostTensor out(DType::F32, {T, 2 * H});
+    float* po = out.data<float>();
+
+    auto run_dir = [&](bool rev, const HostTensor& wih, const HostTensor& whh, const HostTensor& bih,
+                       const HostTensor& bhh) {
+        const HostTensor ih_all = matmul(pool, x, wih);  // [T, 4H]
+        const float* p_ih = ih_all.data<float>();
+        const float* p_whh = whh.data<float>();
+        const float* p_bih = bih.data<float>();
+        const float* p_bhh = bhh.data<float>();
+        std::vector<float> h(static_cast<size_t>(H), 0.0f);
+        std::vector<double> c(static_cast<size_t>(H), 0.0);
+        std::vector<double> gates(static_cast<size_t>(H4), 0.0);
+        const auto sig = [](double v) { return 1.0 / (1.0 + std::exp(-v)); };
+        for (int64_t step = 0; step < T; ++step) {
+            const int64_t t = rev ? (T - 1 - step) : step;
+            const float* ih_t = p_ih + t * H4;
+            for (int64_t g = 0; g < H4; ++g) {
+                gates[static_cast<size_t>(g)] =
+                    static_cast<double>(ih_t[g]) + p_bih[g] + p_bhh[g] + dot(h.data(), p_whh + g * H, H);
+            }
+            float* out_t = po + t * (2 * H) + (rev ? H : 0);
+            for (int64_t j = 0; j < H; ++j) {
+                const double ig = sig(gates[static_cast<size_t>(j)]);
+                const double fg = sig(gates[static_cast<size_t>(H + j)]);
+                const double gg = std::tanh(gates[static_cast<size_t>(2 * H + j)]);
+                const double og = sig(gates[static_cast<size_t>(3 * H + j)]);
+                c[static_cast<size_t>(j)] = fg * c[static_cast<size_t>(j)] + ig * gg;
+                h[static_cast<size_t>(j)] = static_cast<float>(og * std::tanh(c[static_cast<size_t>(j)]));
+                out_t[j] = h[static_cast<size_t>(j)];
+            }
+        }
+    };
+    run_dir(false, w_ih, w_hh, b_ih, b_hh);
+    run_dir(true, w_ih_r, w_hh_r, b_ih_r, b_hh_r);
     return out;
 }
 

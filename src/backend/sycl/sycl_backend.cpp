@@ -1434,7 +1434,7 @@ public:
                     precision_ == DType::F16);
                 most = std::max(most, a.scratch);
                 kv_most = std::max(kv_most, a.kv_scratch);
-            } else if (n.kind == OpKind::MatMul) {
+            } else if (n.kind == OpKind::MatMul && gather_dot_[i] == 0) {
                 const size_t lead = mm_leader_[i] >= 0   ? static_cast<size_t>(mm_leader_[i])
                                     : gated_lead_[i] >= 0 ? static_cast<size_t>(gated_lead_[i])
                                                           : i;
@@ -2017,7 +2017,8 @@ private:
                 if (!((kind == OpKind::MatMul && k == 1) || (kind == OpKind::Gather && k == 0) ||
                       (kind == OpKind::ExpertMatMul && k == 1) || (kind == OpKind::Attention && k > 0) ||
                       (kind == OpKind::SparseAttention && (k == 1 || k == 2 || k == 4 || k == 5)) ||
-                      (kind == OpKind::Conv2d && k == 1))) {
+                      (kind == OpKind::Conv2d && k == 1) ||
+                      (kind == OpKind::BiLstm && (k == 1 || k == 2 || k == 5 || k == 6)))) {
                     return false;
                 }
                 any = true;
@@ -2208,6 +2209,14 @@ private:
                     need(0, is_f32(0), "f32");
                     need(1, is_fp(1), "f16 or f32");
                     if (n.inputs.size() == 3) need(2, is_f32(2), "f32");
+                    break;
+                case OpKind::BiLstm:
+                    need(0, is_f32(0), "f32");
+                    for (size_t k : {1u, 2u, 5u, 6u}) need(k, is_fp(k), "f16 or f32");
+                    for (size_t k : {3u, 4u, 7u, 8u}) need(k, is_f32(k), "f32");
+                    XS_CHECK(dt(n.inputs[1]) == dt(n.inputs[2]) && dt(n.inputs[1]) == dt(n.inputs[5]) &&
+                                 dt(n.inputs[1]) == dt(n.inputs[6]),
+                             where(i), ": bilstm weight dtypes must agree");
                     break;
                 case OpKind::MhcRoute: {
                     const int64_t s = std::get<graph::MhcRouteAttrs>(n.attrs).streams;
@@ -2402,7 +2411,7 @@ private:
         // stream whose biases are added where it is read). reads_: x, w, b, c.
         for (size_t i = 0; i < nodes.size(); ++i) {
             const Node& n = nodes[i];
-            if (n.kind != OpKind::LayerNorm) continue;
+            if (n.kind != OpKind::LayerNorm || n.inputs.size() != 3) continue;
             const auto u = static_cast<size_t>(n.inputs[0].node);
             const Node& add = nodes[u];
             if (add.kind != OpKind::Add || readers[u] != 1 || fused_[u] != Fused::No || norm_bias_[u] >= 0) continue;
@@ -2476,6 +2485,8 @@ private:
         plan_dflash_selector(readers);
         plan_pair_dot(readers);
         plan_gather_dot(readers, weights);
+        plan_mtp_prep(readers, weights);
+        plan_adain(readers);
         plan_add_norm();
         plan_packed(readers);
         for (GdnPlan& g : gdns_) {  // a and b in a packed launch stay there (plan_gdn_core)
@@ -3260,8 +3271,9 @@ private:
         }
     }
 
-    // Shortlist rescore ReduceSum(Mul(Reshape(x, [T, 1, K]), Gather(W, ids)), axis=2) as one sycl_be::gather_dot
-    // launch (blocks::shortlist_head_rows: avoids materializing [T, S, K] f32).
+    // Shortlist rescore ReduceSum(Mul(Reshape(x, [T, 1, K]), Gather(W, ids)), axis=2) (blocks::shortlist_head_rows)
+    // or MatMul(x [1, K], Gather(W, ids [S])) (blocks::shortlist_head) as one sycl_be::gather_dot launch, avoiding
+    // materializing [T, S, K] f32.
     void plan_gather_dot(const std::vector<int>& readers, const WeightStore& weights) {
         const auto& nodes = graph_.nodes();
         gather_dot_.assign(nodes.size(), 0);
@@ -3281,7 +3293,28 @@ private:
         };
         for (size_t i = 0; i < nodes.size(); ++i) {
             const Node& red = nodes[i];
-            if (red.kind != OpKind::ReduceSum || fused_[i] != Fused::No || pair_dot_[i] != 0 ||
+            if (fused_[i] != Fused::No) continue;
+            if (red.kind == OpKind::MatMul) {
+                const Dims& out = red.outputs[0].shape;
+                const Value x = red.inputs[0], gth_v = red.inputs[1];
+                if (out.size() != 2 || out[0] != 1 || out[1] <= 0 || !sole(gth_v)) continue;
+                const Node& gth = nodes[static_cast<size_t>(gth_v.node)];
+                if (gth.kind != OpKind::Gather) continue;
+                const Value w = gth.inputs[0], ids = gth.inputs[1];
+                const Dims& xs = graph_.type(x).shape;
+                const int64_t s = out[1];
+                if (xs.size() != 2 || xs[0] != 1 || xs[1] <= 0 || dt(x) != DType::F32 || dt(ids) != DType::I32 ||
+                    graph_.type(ids).shape != (Dims{s}) || graph_.type(w).shape.size() != 2 ||
+                    graph_.type(w).shape[1] != xs[1] || !ok_weight(w, xs[1])) {
+                    continue;
+                }
+                fused_[static_cast<size_t>(gth_v.node)] = Fused::Skip;
+                reads_[static_cast<size_t>(gth_v.node)].clear();
+                gather_dot_[i] = 1;
+                reads_[i] = {x, w, ids};
+                continue;
+            }
+            if (red.kind != OpKind::ReduceSum || pair_dot_[i] != 0 ||
                 std::get<graph::AxisAttrs>(red.attrs).axis != 2) {
                 continue;
             }
@@ -3322,6 +3355,74 @@ private:
             }
             gather_dot_[i] = 1;
             reads_[i] = {x, w, ids};
+        }
+    }
+
+    // Fused MTP pre-layer prep: Concat({RmsNorm(Gather(embed, ids), w_e), RmsNorm(BufferGather(hidden_at), w_h)}, 1)
+    // in one launch (replaces 5 launches and 4 global-memory intermediates in Qwen3.5/3.8 MTP drafting).
+    void plan_mtp_prep(const std::vector<int>& readers, const WeightStore& weights) {
+        const auto& nodes = graph_.nodes();
+        mtp_prep_of_.assign(nodes.size(), -1);
+        mtp_preps_.clear();
+        const auto sole = [&](Value v) {
+            const auto u = static_cast<size_t>(v.node);
+            return v.index == 0 && readers[u] == 1 && fused_[u] == Fused::No;
+        };
+        const auto ok_embed = [&](Value v, int64_t w) {
+            const auto u = static_cast<size_t>(v.node);
+            if (v.index != 0 || nodes[u].kind != OpKind::Weight) return false;
+            const DType d = dt(v);
+            if (d == DType::F32 || d == DType::F16) return true;
+            if (!device_quantized(d)) return false;
+            const TensorView& tv = weights.get(std::get<graph::WeightAttrs>(nodes[u].attrs).name);
+            if (is_quantized(tv.dtype)) return tv.quant.group >= 1 && w % tv.quant.group == 0;
+            return tv.dtype == DType::Block && !quant_.block_float && sycl_be::block_as_pack(tv.block);
+        };
+        for (size_t i = 0; i < nodes.size(); ++i) {
+            const Node& cat = nodes[i];
+            if (cat.kind != OpKind::Concat || fused_[i] != Fused::No || cat.inputs.size() != 2 ||
+                std::get<graph::AxisAttrs>(cat.attrs).axis != 1 || dt(Value{static_cast<int32_t>(i), 0}) != DType::F32) {
+                continue;
+            }
+            const Dims& out = cat.outputs[0].shape;
+            if (out.size() != 2 || out[1] <= 0 || (out[1] & 1) != 0) continue;
+            const int64_t width = out[1] / 2;
+            if (static_cast<size_t>(width) * sizeof(float) > static_cast<size_t>(attention_.local_bytes)) continue;
+            const Value n0_v = cat.inputs[0], n1_v = cat.inputs[1];
+            if (!sole(n0_v) || !sole(n1_v)) continue;
+            const Node& n0 = nodes[static_cast<size_t>(n0_v.node)];
+            const Node& n1 = nodes[static_cast<size_t>(n1_v.node)];
+            if (n0.kind != OpKind::RmsNorm || n1.kind != OpKind::RmsNorm || n0.inputs.size() != 2 ||
+                n1.inputs.size() != 2 || std::get<graph::NormAttrs>(n0.attrs).axis >= 0 ||
+                std::get<graph::NormAttrs>(n1.attrs).axis >= 0) {
+                continue;
+            }
+            const Value w_e = n0.inputs[1], w_h = n1.inputs[1];
+            if (dt(w_e) != DType::F32 || dt(w_h) != DType::F32 || numel(graph_.type(w_e).shape) != width ||
+                numel(graph_.type(w_h).shape) != width) {
+                continue;
+            }
+            const Value gth_v = n0.inputs[0], bg_v = n1.inputs[0];
+            if (!sole(gth_v) || !sole(bg_v)) continue;
+            const Node& gth = nodes[static_cast<size_t>(gth_v.node)];
+            const Node& bg = nodes[static_cast<size_t>(bg_v.node)];
+            if (gth.kind != OpKind::Gather || bg.kind != OpKind::BufferGather) continue;
+            const Value emb = gth.inputs[0], ids = gth.inputs[1], h_at = bg.inputs[0];
+            if (dt(ids) != DType::I32 || dt(h_at) != DType::I32 || graph_.type(emb).shape.size() != 2 ||
+                graph_.type(emb).shape[1] != width || !ok_embed(emb, width)) {
+                continue;
+            }
+            const auto& ba = std::get<graph::BufferAttrs>(bg.attrs);
+            if (ba.shape.size() < 2 || ba.shape[0] <= 0 || numel(ba.shape) / ba.shape[0] != width) continue;
+
+            for (int32_t id : {n0_v.node, n1_v.node, gth_v.node, bg_v.node}) {
+                fused_[static_cast<size_t>(id)] = Fused::Skip;
+                reads_[static_cast<size_t>(id)].clear();
+            }
+            mtp_prep_of_[i] = static_cast<int32_t>(mtp_preps_.size());
+            mtp_preps_.push_back({bg_v.node, std::get<graph::NormAttrs>(n0.attrs).eps,
+                                  std::get<graph::NormAttrs>(n1.attrs).eps});
+            reads_[i] = {emb, ids, w_e, h_at, w_h};
         }
     }
 
@@ -3789,9 +3890,16 @@ private:
             const bool plain = a.groups == 1 && a.stride_h == 1 && a.stride_w == 1 && a.dilation_h == 1 &&
                                a.dilation_w == 1 && ws[3] == k && (k == 3 || (k == 1 && a.upsample == 1)) &&
                                (a.upsample == 1 || a.upsample == 2);
-            if (xs[0] == 1 && plain && pads && dt(n.inputs[0]) == DType::F32 && dtype_[i][0] == DType::F32 &&
+            if (xs[0] == 1 && os[3] > 0 && plain && pads && dt(n.inputs[0]) == DType::F32 &&
+                dtype_[i][0] == DType::F32 &&
                 sycl_be::conv_xmx_fits(xs[1], os[2], os[3], ws[0], static_cast<int>(k), a.upsample == 2)) {
                 conv_xmx_[i] = 1;
+            } else if (xs[0] == 1 && xs[2] == 1 && os[2] == 1 && ws[2] == 1 && a.groups == 1 && a.stride_h == 1 &&
+                       a.stride_w == 1 && a.dilation_h == 1 && a.pad_top == 0 && a.pad_bottom == 0 &&
+                       a.upsample == 1 && dt(n.inputs[0]) == DType::F32 && dtype_[i][0] == DType::F32 &&
+                       sycl_be::conv1d_xmx_fits(xs[1], ws[0], static_cast<int>(ws[3]), static_cast<int>(a.dilation_w),
+                                                static_cast<int>(a.pad_left), static_cast<int>(a.pad_right))) {
+                conv_xmx_[i] = 2;
             }
         }
     }
@@ -3854,6 +3962,118 @@ private:
         settle_packed();
     }
 
+    // Fused InstanceNorm / AdaIN1d (+ optional Snake or LeakyRelu):
+    //   Add(Mul(LayerNorm(x, non-affine), scale[row]), bias[row]) [-> Snake | LeakyRelu]
+    // where scale and bias broadcast a single value per row over x's trailing axis.
+    void plan_adain(const std::vector<int>& readers) {
+        const auto& nodes = graph_.nodes();
+        adain_of_.assign(nodes.size(), -1);
+        const auto sole = [&](Value v) {
+            const auto u = static_cast<size_t>(v.node);
+            return readers[u] == 1 && fused_[u] == Fused::No && dt(v) == DType::F32;
+        };
+        const auto row_broadcast = [&](const Dims& s, const Dims& x_shape) {
+            if (s.size() != x_shape.size() || s.size() < 2 || s.back() != 1) return false;
+            for (size_t d = 0; d + 1 < s.size(); ++d) {
+                if (s[d] != x_shape[d] || s[d] <= 0) return false;
+            }
+            return true;
+        };
+        std::vector<int32_t> sole_consumer(nodes.size(), -1);
+        for (size_t i = 0; i < nodes.size(); ++i) {
+            if (fused_[i] != Fused::No) continue;
+            for (const Value& in : nodes[i].inputs) {
+                const auto u = static_cast<size_t>(in.node);
+                if (readers[u] == 1 && sole_consumer[u] == -1) sole_consumer[u] = static_cast<int32_t>(i);
+            }
+        }
+        for (size_t add_i = 0; add_i < nodes.size(); ++add_i) {
+            const Node& add = nodes[add_i];
+            if (add.kind != OpKind::Add || fused_[add_i] != Fused::No || norm_bias_[add_i] >= 0 ||
+                mm_add_[add_i] >= 0 || selector_of_[add_i] >= 0 || dt(Value{static_cast<int32_t>(add_i), 0}) != DType::F32)
+                continue;
+            const Dims& out_s = add.outputs[0].shape;
+            if (out_s.size() < 2) continue;
+            Value mul_v{-1, 0}, bias_v{-1, 0};
+            for (size_t k = 0; k < 2; ++k) {
+                if (graph_.type(add.inputs[k]).shape == out_s &&
+                    row_broadcast(graph_.type(add.inputs[1 - k]).shape, out_s) &&
+                    dt(add.inputs[1 - k]) == DType::F32 && sole(add.inputs[k]) &&
+                    nodes[static_cast<size_t>(add.inputs[k].node)].kind == OpKind::Mul) {
+                    mul_v = add.inputs[k];
+                    bias_v = add.inputs[1 - k];
+                    break;
+                }
+            }
+            if (mul_v.node < 0) continue;
+            const auto mul_i = static_cast<size_t>(mul_v.node);
+            const Node& mul = nodes[mul_i];
+            Value ln_v{-1, 0}, scale_v{-1, 0};
+            for (size_t k = 0; k < 2; ++k) {
+                if (graph_.type(mul.inputs[k]).shape == out_s &&
+                    row_broadcast(graph_.type(mul.inputs[1 - k]).shape, out_s) &&
+                    dt(mul.inputs[1 - k]) == DType::F32 && sole(mul.inputs[k])) {
+                    const auto li = static_cast<size_t>(mul.inputs[k].node);
+                    if (nodes[li].kind == OpKind::LayerNorm && nodes[li].inputs.size() == 1 &&
+                        dt(nodes[li].inputs[0]) == DType::F32) {
+                        ln_v = mul.inputs[k];
+                        scale_v = mul.inputs[1 - k];
+                        break;
+                    }
+                }
+            }
+            if (ln_v.node < 0) continue;
+            const auto ln_i = static_cast<size_t>(ln_v.node);
+            const Node& ln = nodes[ln_i];
+            const float eps = std::get<graph::NormAttrs>(ln.attrs).eps;
+
+            size_t head = add_i;
+            AdainPlan plan;
+            plan.eps = eps;
+            std::vector<Value> rds = {ln.inputs[0], scale_v, bias_v};
+
+            if (readers[add_i] == 1 && sole_consumer[add_i] >= 0) {
+                const auto ci = static_cast<size_t>(sole_consumer[add_i]);
+                const Node& cn = nodes[ci];
+                if (fused_[ci] == Fused::No && dt(Value{static_cast<int32_t>(ci), 0}) == DType::F32) {
+                    if (cn.kind == OpKind::Snake && cn.inputs[0].node == static_cast<int32_t>(add_i)) {
+                        const int axis = std::get<graph::AxisAttrs>(cn.attrs).axis;
+                        int64_t rows_c = 1;
+                        for (size_t d = 0; d + 1 < out_s.size(); ++d) rows_c *= out_s[d];
+                        const int64_t ch = out_s[static_cast<size_t>(axis)];
+                        bool inner_is_last = (static_cast<size_t>(axis) + 1 < out_s.size());
+                        for (size_t d = static_cast<size_t>(axis) + 1; d + 1 < out_s.size(); ++d) {
+                            if (out_s[d] != 1) inner_is_last = false;
+                        }
+                        if (inner_is_last && ch == rows_c && dt(cn.inputs[1]) == DType::F32 &&
+                            dt(cn.inputs[2]) == DType::F32) {
+                            head = ci;
+                            plan.act_kind = 1;
+                            rds.push_back(cn.inputs[1]);
+                            rds.push_back(cn.inputs[2]);
+                        }
+                    } else if (cn.kind == OpKind::LeakyRelu && cn.inputs[0].node == static_cast<int32_t>(add_i)) {
+                        head = ci;
+                        plan.act_kind = 2;
+                        plan.leaky_slope = std::get<graph::ScaleAttrs>(cn.attrs).factor;
+                    }
+                }
+            }
+
+            fused_[ln_i] = Fused::Skip;
+            reads_[ln_i].clear();
+            fused_[mul_i] = Fused::Skip;
+            reads_[mul_i].clear();
+            if (head != add_i) {
+                fused_[add_i] = Fused::Skip;
+                reads_[add_i].clear();
+            }
+            adain_of_[head] = static_cast<int32_t>(adains_.size());
+            adains_.push_back(plan);
+            reads_[head] = std::move(rds);
+        }
+    }
+
     // Trees of elementwise ops that no other fusion claimed run as one elementwise program each (a gated residual
     // a + b * c, an activation of a matmul's output plus its bias, a gate's mix of two streams), their leaves in
     // f32; a tree whose values need more registers than the program has runs op by op. reads_ of a root: its leaves.
@@ -3864,7 +4084,8 @@ private:
         rules.max_ops = sycl_be::kEwSteps;
         rules.free = [&](size_t i) {
             return fused_[i] == Fused::No && act_mul_[i] < 0 && norm_bias_[i] < 0 && mm_add_[i] < 0 &&
-                   attn_split_[i] < 0 && pk_of_[i] < 0 && moe_[i] < 0 && add_norm_[i] < 0 && selector_of_[i] < 0;
+                   attn_split_[i] < 0 && pk_of_[i] < 0 && moe_[i] < 0 && add_norm_[i] < 0 && selector_of_[i] < 0 &&
+                   adain_of_[i] < 0;
         };
         rules.readable = [&](Value v) { return dt(v) == DType::F32; };
         ew_group_.assign(nodes.size(), -1);
@@ -3922,6 +4143,10 @@ private:
                 case OpKind::Sigmoid: st.unary = sycl_be::UnaryOp::Sigmoid; break;
                 case OpKind::Silu: st.unary = sycl_be::UnaryOp::Silu; break;
                 case OpKind::Softplus: st.unary = sycl_be::UnaryOp::Softplus; break;
+                case OpKind::LeakyRelu:
+                    st.unary = sycl_be::UnaryOp::LeakyRelu;
+                    st.p = std::get<graph::ScaleAttrs>(n.attrs).factor;
+                    break;
                 case OpKind::SignedSqrt:
                     st.unary = sycl_be::UnaryOp::SignedSqrt;
                     st.p = std::get<graph::NormAttrs>(n.attrs).eps;
@@ -4623,7 +4848,8 @@ private:
             if (conv_xmx_[i] == 0) continue;
             const Value wv = nodes[i].inputs[1];
             const std::string& name = std::get<graph::WeightAttrs>(graph_.node(wv).attrs).name;
-            const auto key = std::make_pair("conv-xmx:" + name, DType::F16);
+            const bool is_1d = conv_xmx_[i] == 2;
+            const auto key = std::make_pair((is_1d ? "conv1d-xmx:" : "conv-xmx:") + name, DType::F16);
             if (const auto it = shared_.weights.find(key); it != shared_.weights.end()) {
                 conv_w_[i] = it->second.ptr;
                 continue;
@@ -4633,10 +4859,17 @@ private:
             XS_CHECK(view.shape == ws, "weight '", name, "' has shape ", dims_to_string(view.shape),
                      " but the graph was built for ", dims_to_string(ws));
             const DeviceBuffer plain = upload_f16(name, view);
-            const int k = static_cast<int>(ws[2]);
-            shared_.weight_buffers.emplace_back(q_, sycl_be::conv_xmx_packed_bytes(ws[0], ws[1], k));
-            sycl_be::conv_xmx_pack(q_, reinterpret_cast<const half*>(plain.get()),
-                                   shared_.weight_buffers.back().get(), ws[0], ws[1], k);
+            if (is_1d) {
+                const int kw = static_cast<int>(ws[3]);
+                shared_.weight_buffers.emplace_back(q_, sycl_be::conv1d_xmx_packed_bytes(ws[0], ws[1], kw));
+                sycl_be::conv1d_xmx_pack(q_, reinterpret_cast<const half*>(plain.get()),
+                                         shared_.weight_buffers.back().get(), ws[0], ws[1], kw);
+            } else {
+                const int k = static_cast<int>(ws[2]);
+                shared_.weight_buffers.emplace_back(q_, sycl_be::conv_xmx_packed_bytes(ws[0], ws[1], k));
+                sycl_be::conv_xmx_pack(q_, reinterpret_cast<const half*>(plain.get()),
+                                       shared_.weight_buffers.back().get(), ws[0], ws[1], k);
+            }
             q_.wait_and_throw();
             conv_w_[i] = shared_.weight_buffers.back().get();
             shared_.weights[key] = SharedLeaf{conv_w_[i], {}};
@@ -5105,8 +5338,22 @@ private:
         return nullptr;
     }
 
+    void run_adain(size_t i, const Plan& p) {
+        const AdainPlan& ap = adains_[static_cast<size_t>(adain_of_[i])];
+        const auto rd = [&](size_t k) { return reinterpret_cast<const float*>(ptr(p, reads_[i][k])); };
+        const Dims& out_s = p.shapes[i][0];
+        const int64_t width = out_s.back();
+        const int64_t rows = numel(out_s) / width;
+        auto* out = reinterpret_cast<float*>(ptr(p, Value{static_cast<int32_t>(i), 0}));
+        const float* alpha = ap.act_kind == 1 ? rd(3) : nullptr;
+        const float* beta = ap.act_kind == 1 ? rd(4) : nullptr;
+        sycl_be::instance_norm_adain(q_, rd(0), rd(1), rd(2), alpha, beta, ap.leaky_slope, ap.act_kind, out, rows,
+                                     width, ap.eps);
+    }
+
     // Launches node i; with rows_, over one segment's rows (run_segments), its shapes from segment_shapes.
     void launch(size_t i, const Plan& p, const Step& step) {
+        if (adain_of_[i] >= 0) return run_adain(i, p);
         if (ew_group_[i] >= 0) return run_elementwise(i, p);
         if (pk_of_[i] >= 0) return run_packed(i, p);
         if (moe_[i] >= 0) return run_moe(i, p);
@@ -5192,6 +5439,22 @@ private:
                 return;
             }
             case OpKind::MatMul: {
+                if (gather_dot_[i] != 0) {  // shortlist rescore in one launch (plan_gather_dot)
+                    const Value x = reads_[i][0], w = reads_[i][1], ids = reads_[i][2];
+                    const Dims& xs = p.shapes[static_cast<size_t>(x.node)][static_cast<size_t>(x.index)];
+                    const Dims& is = p.shapes[static_cast<size_t>(ids.node)][static_cast<size_t>(ids.index)];
+                    sycl_be::SelectorTable tbl;
+                    if (device_quantized(dt(w))) {
+                        tbl.quant = leaf_quant_[static_cast<size_t>(w.node)];
+                        tbl.dtype = tbl.quant.q4 ? DType::Q4 : DType::Q8;
+                    } else {
+                        tbl.dtype = dt(w);
+                        tbl.data = ptr(p, w);
+                    }
+                    sycl_be::gather_dot(q_, read_f32(0), tbl, reinterpret_cast<const int32_t*>(ptr(p, ids)), out,
+                                        xs[0], is.back(), xs[1]);
+                    return;
+                }
                 const int64_t rows = in_shape(1)[0];
                 const int64_t k = in_shape(1)[1];
                 const int64_t m = numel(in_shape(0)) / k;
@@ -5491,6 +5754,8 @@ private:
                 return unary(UnaryOp::Silu);
             case OpKind::Softplus:
                 return unary(UnaryOp::Softplus);
+            case OpKind::LeakyRelu:
+                return unary(UnaryOp::LeakyRelu, std::get<graph::ScaleAttrs>(n.attrs).factor);
             case OpKind::SignedSqrt:
                 return unary(UnaryOp::SignedSqrt, std::get<graph::NormAttrs>(n.attrs).eps);
             case OpKind::Clamp: {
@@ -5732,13 +5997,54 @@ private:
                                         in_shape(0)[0], step, out);
             case OpKind::LayerNorm: {
                 const int64_t width = out_shape.back();
-                with_out([&](auto* y) {  // reads_: x, w, b and, with the Add folded in, its row
-                    sycl_be::layer_norm(q_, read_f32(0), norm_shift_[i] != 0 ? read_f32(3) : nullptr, read_f32(1),
-                                        read_f32(2), y, out_n / width, width, std::get<graph::NormAttrs>(n.attrs).eps);
+                const bool affine = n.inputs.size() == 3;
+                const float* w = affine ? read_f32(1) : nullptr;
+                const float* b = affine ? read_f32(2) : nullptr;
+                const float* shift = norm_shift_[i] != 0 ? read_f32(3) : nullptr;
+                with_out([&](auto* y) {  // reads_: x, [w, b] and, with the Add folded in, its row
+                    sycl_be::layer_norm(q_, read_f32(0), shift, w, b, y, out_n / width, width,
+                                        std::get<graph::NormAttrs>(n.attrs).eps);
                 });
                 return;
             }
+            case OpKind::BiLstm: {
+                const Dims& xs = in_shape(0);
+                const int64_t t = xs[0], in_dim = xs[1], hidden = in_shape(2)[1];
+                const auto in_f16 = [&](size_t k) { return reinterpret_cast<const half*>(in_ptr(k)); };
+                if (dt(n.inputs[1]) == DType::F16) {
+                    sycl_be::bilstm(q_, *this, in_f32(0), in_f16(1), in_f16(2), in_f32(3), in_f32(4), in_f16(5),
+                                    in_f16(6), in_f32(7), in_f32(8), out, t, in_dim, hidden);
+                } else {
+                    sycl_be::bilstm(q_, *this, in_f32(0), in_f32(1), in_f32(2), in_f32(3), in_f32(4), in_f32(5),
+                                    in_f32(6), in_f32(7), in_f32(8), out, t, in_dim, hidden);
+                }
+                return;
+            }
             case OpKind::Concat: {
+                if (mtp_prep_of_[i] >= 0) {  // fused MTP Gather + BufferGather + 2x RmsNorm + Concat
+                    const MtpPrepPlan& mp = mtp_preps_[static_cast<size_t>(mtp_prep_of_[i])];
+                    const Value emb = reads_[i][0], ids = reads_[i][1], w_e = reads_[i][2], h_at = reads_[i][3],
+                                w_h = reads_[i][4];
+                    sycl_be::SelectorTable tbl;
+                    if (device_quantized(dt(emb))) {
+                        tbl.quant = leaf_quant_[static_cast<size_t>(emb.node)];
+                        tbl.dtype = tbl.quant.q4 ? DType::Q4 : DType::Q8;
+                    } else {
+                        tbl.dtype = dt(emb);
+                        tbl.data = ptr(p, emb);
+                    }
+                    const auto& ba = std::get<graph::BufferAttrs>(graph_.nodes()[static_cast<size_t>(mp.bg_node)].attrs);
+                    SyclShared::SharedBuffer& buf = shared_.buffer(ba, DType::F32, /*persistent=*/true);
+                    const int64_t buf_rows = ba.shape[0];
+                    const int64_t rows = out_shape[0];
+                    const int64_t width = out_shape[1] / 2;
+                    sycl_be::mtp_prep(q_, tbl, reinterpret_cast<const int32_t*>(ptr(p, ids)),
+                                      reinterpret_cast<const float*>(ptr(p, w_e)), mp.eps_e,
+                                      reinterpret_cast<const float*>(buf.mem.get()), buf_rows,
+                                      reinterpret_cast<const int32_t*>(ptr(p, h_at)),
+                                      reinterpret_cast<const float*>(ptr(p, w_h)), mp.eps_h, out, rows, width);
+                    return;
+                }
                 const int axis = std::get<graph::AxisAttrs>(n.attrs).axis;
                 const size_t esize = dtype_size(dt(Value{static_cast<int32_t>(i), 0}));
                 int64_t outer = 1;
@@ -5781,10 +6087,17 @@ private:
                 const Dims& xs = in_shape(0);
                 const Dims& ws = in_shape(1);
                 const float* conv_bias = n.inputs.size() == 3 ? in_f32(2) : nullptr;
-                if (conv_xmx_[i] != 0) {
+                if (conv_xmx_[i] == 1) {
                     sycl_be::conv_xmx(q_, in_f32(0), conv_w_[i], conv_bias, out, xs[1], out_shape[2], out_shape[3],
                                       ws[0], static_cast<int>(ws[2]),
                                       std::get<graph::Conv2dAttrs>(n.attrs).upsample == 2);
+                    return;
+                }
+                if (conv_xmx_[i] == 2) {
+                    const auto& a = std::get<graph::Conv2dAttrs>(n.attrs);
+                    sycl_be::conv1d_xmx(q_, in_f32(0), conv_w_[i], conv_bias, out, xs[1], out_shape[3], ws[0],
+                                        static_cast<int>(ws[3]), static_cast<int>(a.dilation_w),
+                                        static_cast<int>(a.pad_left), static_cast<int>(a.pad_right));
                     return;
                 }
                 sycl_be::Conv2dShape s{xs[0], xs[1], xs[2], xs[3], ws[0], ws[2], ws[3], out_shape[2], out_shape[3],
@@ -6602,6 +6915,12 @@ private:
         } else if (n.kind == OpKind::MatMul && glu_of_[i] >= 0 &&
                    glu_run(static_cast<size_t>(glu_of_[i]), p) != sycl_be::GluPath::None) {  // plan_glu
             key = str_cat("MatMul GLU 2x", shape(1)[0], "x", shape(1)[1], " ", dtype_name(dt(n.inputs[1])));
+        } else if (gather_dot_[i] != 0) {  // shortlist rescore in one launch (plan_gather_dot)
+            const Dims& o = p.shapes[i][0];
+            key = str_cat("GatherDot [", o[0], ",", o[1], "] ", dtype_name(dt(reads_[i][1])));
+        } else if (mtp_prep_of_[i] >= 0) {  // fused MTP prep (plan_mtp_prep)
+            const Dims& o = p.shapes[i][0];
+            key = str_cat("MtpPrep [", o[0], ",", o[1], "]");
         } else if (n.kind == OpKind::MatMul) {
             const GatedDown g = gated_down_group(i, p, false);
             key = g.count > 0 ? "GatedDown" : key;  // plan_gated_residual: the parts in one split-K launch
@@ -6630,6 +6949,11 @@ private:
         } else if (core_[i] >= 0 && p.skip[static_cast<size_t>(gdns_[static_cast<size_t>(core_[i])].delta)] != 0) {
             const Dims& o = p.shapes[i][0];  // a GDN layer in one launch (plan_gdn_core)
             key = str_cat("GdnCore [", o[0], ",", o[1], ",", o[2], "]");
+        } else if (adain_of_[i] >= 0) {
+            const Dims& o = p.shapes[i][0];
+            const int ak = adains_[static_cast<size_t>(adain_of_[i])].act_kind;
+            key = str_cat(ak == 1 ? "AdaIN+Snake" : (ak == 2 ? "AdaIN+LeakyRelu" : "AdaIN"), " [",
+                          numel(o) / o.back(), ",", o.back(), "]");
         } else if (n.kind == OpKind::Attention) {  // a cache's length only where steps are few (a kind per step else)
             key += str_cat(" T=", shape(0)[0] == kT ? step.tokens : shape(0)[0]);
             if (shape(1)[0] != kL || step.tokens > kFewTokens) {
@@ -6841,7 +7165,20 @@ private:
     std::vector<SelectorPlan> selectors_;
     std::vector<int32_t> selector_of_;  // an Add run as dflash_selector (plan_dflash_selector): its SelectorPlan, or -1
     std::vector<uint8_t> pair_dot_;     // a ReduceSum run as pair_dot (plan_pair_dot)
-    std::vector<uint8_t> gather_dot_;   // a ReduceSum run as gather_dot (plan_gather_dot)
+    std::vector<uint8_t> gather_dot_;   // a ReduceSum/MatMul run as gather_dot (plan_gather_dot)
+    struct MtpPrepPlan {
+        int32_t bg_node = -1;
+        float eps_e = 0.0f, eps_h = 0.0f;
+    };
+    std::vector<MtpPrepPlan> mtp_preps_;
+    std::vector<int32_t> mtp_prep_of_;  // a Concat run as mtp_prep (plan_mtp_prep): its MtpPrepPlan, or -1
+    struct AdainPlan {
+        float eps = 1e-5f;
+        float leaky_slope = 0.0f;
+        int act_kind = 0;  // 0: identity, 1: Snake, 2: LeakyRelu
+    };
+    std::vector<AdainPlan> adains_;
+    std::vector<int32_t> adain_of_;     // an Add/Snake/LeakyRelu run as instance_norm_adain (plan_adain), or -1
     std::vector<std::pair<int64_t, int64_t>> norm_swap_;  // and the head swap its x is read through, or {0, 0}
     std::vector<uint8_t> fixed_fused_;  // by fixed_slot_ index: the slot of a fused launch (SharedFixed::logs)
     std::vector<DeviceBuffer> leaves_;  // constants (weights are the session's: SyclShared)

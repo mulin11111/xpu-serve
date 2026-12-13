@@ -58,7 +58,7 @@ void quant_dispatch(const QuantWeight& w, F&& f) {
     }
 }
 
-enum class UnaryOp : uint8_t { Scale, Tanh, GeluTanh, Softcap, Sigmoid, Silu, Softplus, Clamp, Gelu, SignedSqrt };
+enum class UnaryOp : uint8_t { Scale, Tanh, GeluTanh, Softcap, Sigmoid, Silu, Softplus, LeakyRelu, Clamp, Gelu, SignedSqrt };
 // y = op(x); `a` is the scale factor, softcap or lower bound, `b` the upper bound.
 // Elementwise and norm kernels write f32 or f16 (Y = float or half): an f16 output feeds a GEMM directly.
 template <typename Y>

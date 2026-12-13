@@ -31,6 +31,8 @@ inline float apply_unary(float x, float a, float b) {
         return x / (1.0f + sycl::exp(-x));
     } else if constexpr (Op == UnaryOp::Softplus) {
         return x > 20.0f ? x : sycl::log1p(sycl::exp(x));  // torch's threshold: identity above 20
+    } else if constexpr (Op == UnaryOp::LeakyRelu) {
+        return x >= 0.0f ? x : x * a;
     } else if constexpr (Op == UnaryOp::SignedSqrt) {
         const float r = sycl::sqrt(sycl::fmax(sycl::fabs(x), a));
         return x > 0.0f ? r : x < 0.0f ? -r : 0.0f;
@@ -49,6 +51,7 @@ inline float apply_unary(UnaryOp op, float x, float a, float b) {
         case UnaryOp::Sigmoid: return apply_unary<UnaryOp::Sigmoid>(x, a, b);
         case UnaryOp::Silu: return apply_unary<UnaryOp::Silu>(x, a, b);
         case UnaryOp::Softplus: return apply_unary<UnaryOp::Softplus>(x, a, b);
+        case UnaryOp::LeakyRelu: return apply_unary<UnaryOp::LeakyRelu>(x, a, b);
         case UnaryOp::Clamp: return apply_unary<UnaryOp::Clamp>(x, a, b);
         case UnaryOp::SignedSqrt: return apply_unary<UnaryOp::SignedSqrt>(x, a, b);
     }

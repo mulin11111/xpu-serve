@@ -8,6 +8,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -21,6 +22,7 @@
 #include "tensor/tensor.h"
 
 namespace xs {
+class Session;
 namespace tok {
 class Tokenizer;
 }
@@ -59,6 +61,8 @@ struct SpeechModelSpec {
     int64_t reference_frames = 0;   // the reference encoder's most frames (its clip zero-padded to them)
     int64_t reference_context = 0;  // the most rows a stage of it runs over through its KV slots
     std::string tokenizer_dir;      // the tokenizer's folder, relative to the model's
+    bool non_autoregressive = false;  // true: single-pass synthesis via SpeechModel::synthesize() (e.g. Kokoro)
+    bool native_speed = false;        // true: speed applied inside synthesis (no post-hoc time stretching)
 };
 
 // A voice reference in a prompt: speaker `speaker`'s transcript and the frames of its clip ([frames, codebooks]).
@@ -137,6 +141,21 @@ public:
     // first, the stage before's "out" for the others.
     virtual void reference_inputs(size_t stage, std::span<const float> samples, const HostTensor* previous,
                                   int64_t frames, TensorMap& inputs) const = 0;
+
+    // Non-autoregressive synthesis (when spec().non_autoregressive is true, e.g. Kokoro-82M).
+    struct SynthesisResult {
+        std::vector<float> audio;
+        int64_t frames = 0;
+        int64_t text_tokens = 0;
+        double text_ms = 0;
+        double prosody_ms = 0;
+        double decoder_ms = 0;
+        double first_audio_ms = 0;
+    };
+    virtual SynthesisResult synthesize(Session&, std::string_view, std::string_view, double, uint64_t,
+                                       const std::function<bool(std::span<const float>)>&) const {
+        throw std::runtime_error("speech model does not implement non-autoregressive synthesize()");
+    }
 };
 
 // Reads <dir>/config.json and dispatches on model_type. Throws xs::Error naming unsupported models and features.

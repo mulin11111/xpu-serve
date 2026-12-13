@@ -235,7 +235,8 @@ std::vector<SpeechReference> speaker_references(const RequestJson& body, const S
         std::transform(lowered.begin(), lowered.end(), lowered.begin(),
                        [](unsigned char c) { return std::tolower(c); });
         const bool own =
-            name.empty() || std::find(spec.voices.begin(), spec.voices.end(), lowered) != spec.voices.end();
+            name.empty() || std::find(spec.voices.begin(), spec.voices.end(), lowered) != spec.voices.end() ||
+            (spec.non_autoregressive && lowered.find(',') != std::string::npos);
         const std::string clip = audio.at(i);
         const std::string transcript = text.at(i);
         if (clip.empty() && own) {
@@ -314,6 +315,11 @@ SpeechApiRequest parse_speech_request(const RequestJson& body, const SpeechModel
     string_field(body, "model");
 
     r.references = speaker_references(body, spec, voices);
+    {
+        SpeakerField vf = speaker_field(body, "voice", true);
+        if (!vf.given) vf = speaker_field(body, "speaker", true);
+        if (!vf.entries.empty()) s.voice = vf.at(0);
+    }
 
     // What the model does not read.
     if (!string_field(body, "instructions").empty()) {
@@ -352,7 +358,10 @@ SpeechApiRequest parse_speech_request(const RequestJson& body, const SpeechModel
                    str_cat("'response_format' '", r.format, "' is not supported (wav, pcm, flac, mp3 and opus are)"));
         }
     }
-    if (find_field(body, "speed") != nullptr) r.speed = number_field(body, "speed", 0.25, 4.0, false);
+    if (find_field(body, "speed") != nullptr) {
+        r.speed = number_field(body, "speed", 0.25, 4.0, false);
+        s.speed = r.speed;
+    }
     if (const Json* v = find_field(body, "sample_rate")) {
         r.sample_rate = static_cast<int>(int_field(*v, "sample_rate", 1, audio::kMaxSampleRate));
     }
@@ -372,7 +381,9 @@ SpeechApiRequest parse_speech_request(const RequestJson& body, const SpeechModel
         if (r.format != "pcm" && r.format != "wav") {
             reject("response_format", "streaming needs 'response_format' pcm or wav");
         }
-        if (r.speed != 1.0) reject("speed", "streaming needs 'speed' 1.0: a speed change runs on the whole audio");
+        if (r.speed != 1.0 && !spec.native_speed) {
+            reject("speed", "streaming needs 'speed' 1.0: a speed change runs on the whole audio");
+        }
         if (r.sample_rate != 0 && r.sample_rate != spec.sample_rate) {
             reject("sample_rate", str_cat("streaming sends the model's ", spec.sample_rate, " Hz audio: 'sample_rate' ",
                                           r.sample_rate, " needs a request that is not streamed"));
@@ -471,7 +482,9 @@ void SpeechHandlers::speech(const httplib::Request& req, httplib::Response& res)
 
     if (request.stream == SpeechApiRequest::Stream::None) {
         const SpeechCall call = run(service_, request, {});
-        const EncodedSpeech out = encode_speech(call.result.audio, spec.sample_rate, request);
+        SpeechApiRequest enc_req = request;
+        if (spec.native_speed) enc_req.speed = 1.0;  // already applied natively during synthesis
+        const EncodedSpeech out = encode_speech(call.result.audio, spec.sample_rate, enc_req);
         const SpeechResult& r = call.result;
         char duration[32];
         std::snprintf(duration, sizeof duration, "%.3f", static_cast<double>(out.samples) / out.sample_rate);

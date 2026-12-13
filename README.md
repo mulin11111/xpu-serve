@@ -77,7 +77,8 @@ optimized one) and what was measured**; this page says what is supported and how
 - ✅ **Embedding models** behind `/v1/embeddings`: all-MiniLM-L6-v2, bge-small-en-v1.5, nomic-embed-text-v1.5
 - ✅ **Text to image** (Qwen-Image 2.1, RGBA) behind OpenAI's images API (`/v1/images/generations`), with
   vLLM-Omni's diffusion fields (seed, steps, negative prompt and guidance)
-- ✅ **Text to speech** (Fish Audio S2 Pro, 44.1 kHz, voice cloning from a clip) behind OpenAI's speech API
+- ✅ **Text to speech** (Fish Audio S2 Pro at 44.1 kHz with voice cloning, and **Kokoro-82M** at 24 kHz with 54 built-in
+  voices, voice blending, speed control, and zero-dependency C++ Misaki US/GB G2P) behind OpenAI's speech API
   (`/v1/audio/speech`), with vLLM-Omni's fields and voices endpoints; streamed as Server-Sent Events or raw audio
 - ✅ **Robot policy** (π0.5, SmolVLA) behind the policy API
 - ✅ **Several requests at once** (`--sequences N`): each its own cached prompt, their decode steps run as one
@@ -138,6 +139,7 @@ Each model's recipe has its commands and numbers.
 | nomic-embed-text-v1.5 | embedding | `nomic-ai/nomic-embed-text-v1.5` | original | [recipe](model_recipes.md#nomic-embed-text-v15) |
 | Qwen-Image 2.1 | text to image | `Qwen/Qwen-Image-2.1`, `unsloth/Qwen-Image-2.1-GGUF` | GGUF (Q8_0, one 24 GB card), original (text encoder on a second card) | [recipe](model_recipes.md#qwen-image-21) |
 | Fish Audio S2 Pro | text to speech | `fishaudio/s2-pro`, `ggml-org/s2-pro-GGUF` | original, GGUF (Q8_0, BF16) | [recipe](model_recipes.md#fish-audio-s2-pro) |
+| Kokoro-82M | text to speech | `hexgrad/Kokoro-82M` | original (`kokoro-v1_0.pth` + `voices/*.pt`) | [recipe](model_recipes.md#kokoro-82m) |
 | π0.5 | robot policy | `lerobot/pi05_base`, `lerobot/pi05_libero_finetuned_v044` | original, q8 pack | [recipe](model_recipes.md#π05) |
 | SmolVLA | robot policy | `lerobot/smolvla_base` | original | [recipe](model_recipes.md#smolvla) |
 

@@ -56,12 +56,13 @@ enum class OpKind : uint8_t {
     Sigmoid,    // 1 / (1 + exp(-x))
     Silu,       // x * sigmoid(x)
     Softplus,   // log(1 + exp(x))
+    LeakyRelu,  // x >= 0 ? x : factor * x (ScaleAttrs::factor)
     Clamp,      // min(max(x, lo), hi); either bound may be infinite
     SignedSqrt, // sign(x) sqrt(max(|x|, eps)) (NormAttrs::eps): Qwen4's n-gram gate
     RmsNorm,    // (x [..., D] [, w [D] or [..., D]]) -> x * (mean(x^2) + eps)^-1/2 [* w], computed in f32. No "+1"
                 // offset. A weight of more dims is x's trailing dims (each of R rows of x's its own, repeating).
                 // Over NormAttrs::axis when it is not the last: each vector along that axis (a map's channels).
-    LayerNorm,  // (x [..., D], w [D], b [D]) -> (x - mean(x)) * (var(x) + eps)^-1/2 * w + b, over the last dim, f32
+    LayerNorm,  // (x [..., D] [, w [D], b [D]]) -> (x - mean(x)) * (var(x) + eps)^-1/2 [* w + b], over last dim, f32
     Reshape,    // same element count; target may use kT / kL
     Slice,      // python-style [begin, end) on one axis; a symbolic axis only supports "last n" (begin < 0, end = kSliceEnd)
     Transpose,  // out.shape[i] = x.shape[perm[i]]; any dtype
@@ -116,6 +117,8 @@ enum class OpKind : uint8_t {
     Candidates,  // (logits [R, N] f32, draws [R, 4] f32) -> (values [R, k] f32, indices [R, k] i32, sums [R, 6] f32,
                  //  drawn [R] i32): what the host's Sampler reads of each row in place of the row (TopKAttrs::k); see
                  //  below
+    BiLstm,      // (x [T, I], w_ih [4H, I], w_hh [4H, H], b_ih [4H], b_hh [4H], w_ih_r, w_hh_r, b_ih_r, b_hh_r)
+                 // -> [T, 2H] f32: 1-layer bidirectional LSTM (PyTorch nn.LSTM gate order i, f, g, o)
 };
 
 // SparseAttention (A = SparseAttentionAttrs): the step's T queries are the last T of the L keys, query t at position
@@ -414,6 +417,7 @@ public:
     Value sigmoid(Value x);
     Value silu(Value x);
     Value softplus(Value x);
+    Value leaky_relu(Value x, float negative_slope);
     Value clamp(Value x, float lo, float hi);
     Value signed_sqrt(Value x, float eps);
     Value rms_norm(Value x, float eps);
@@ -421,6 +425,7 @@ public:
     // RmsNorm over `axis` (not the last) of x, weight [x's dim there]: e.g. each pixel's channels of [N, C, H, W].
     Value rms_norm_over(Value x, Value weight, int axis, float eps);
     Value l2_clip(Value x, float threshold, float eps = 1e-6f);
+    Value layer_norm(Value x, float eps);
     Value layer_norm(Value x, Value weight, Value bias, float eps);
     Value reshape(Value x, Dims shape);
     Value slice(Value x, int axis, int64_t begin, int64_t end = kSliceEnd);
@@ -473,6 +478,9 @@ public:
     Value conv2d(Value x, Value w, Value bias, const Conv2dAttrs& attrs);
     // Snake over `axis` (the channels: 1 of an [N, C, H, W] map), alpha and beta [C].
     Value snake(Value x, Value alpha, Value beta, int axis);
+    // 1-layer bidirectional LSTM over x [T, I] -> [T, 2H] (PyTorch gate order i, f, g, o).
+    Value bilstm(Value x, Value w_ih, Value w_hh, Value b_ih, Value b_hh, Value w_ih_r, Value w_hh_r, Value b_ih_r,
+                 Value b_hh_r);
     // A token of each row of logits [R, N], draws [R, 4] (see Sample).
     Value sample(Value logits, Value draws);
     // Each row's candidates of logits [R, N] (R may be kT), draws [R, 4] (see Candidates).

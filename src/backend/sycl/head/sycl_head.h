@@ -77,5 +77,10 @@ void pair_dot(sycl::queue& q, const float* a, const float* b, float* out, int64_
 // Fused shortlist rescore out[t][c] = dot(x[t], w[ids[t][c]]) without materializing [m, s, k] (sycl_selector.cpp).
 void gather_dot(sycl::queue& q, const float* x, const SelectorTable& w, const int32_t* ids, float* out, int64_t m,
                 int64_t s, int64_t k);
+// Fused MTP pre-layer prep: Concat(RmsNorm(Gather(embed, ids), w_e), RmsNorm(BufferGather(hidden_at), w_h)) in one
+// launch (sycl_selector.cpp).
+void mtp_prep(sycl::queue& q, const SelectorTable& embed, const int32_t* ids, const float* w_e, float eps_e,
+              const float* hidden_buf, int64_t buf_rows, const int32_t* hidden_at, const float* w_h, float eps_h,
+              float* out, int64_t rows, int64_t width);
 
 }  // namespace xs::sycl_be

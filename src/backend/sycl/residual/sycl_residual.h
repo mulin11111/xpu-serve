@@ -53,6 +53,13 @@ template <typename Y>
 void layer_norm(sycl::queue& q, const float* x, const float* shift, const float* w, const float* b, Y* y, int64_t rows,
                 int64_t width, float eps);
 
+// Fused per-row InstanceNorm / AdaIN1d with optional trailing activation over [rows, width] f32 -> f32:
+//   u = (x[r, i] - mean_r) / sqrt(var_r + eps) * scale[r] + bias[r]
+//   act_kind == 0: y = u;  1: y = u + beta[r] * sin(alpha[r] * u)^2 (Snake);  2: y = u > 0 ? u : u * leaky_slope.
+void instance_norm_adain(sycl::queue& q, const float* x, const float* scale, const float* bias, const float* alpha,
+                         const float* beta, float leaky_slope, int act_kind, float* y, int64_t rows, int64_t width,
+                         float eps);
+
 // y = x * min(1, threshold / (|x| + eps)), |x| the L2 norm of each row of `width` values (graph.h L2Clip).
 void l2_clip(sycl::queue& q, const float* x, float* y, int64_t rows, int64_t width, float threshold, float eps);
 

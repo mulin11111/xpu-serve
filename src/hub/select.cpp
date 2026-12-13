@@ -200,8 +200,11 @@ Selection select_files(const RepoListing& l, const HubSpec& spec, FileRole role)
     const bool has_gguf = std::any_of(l.files.begin(), l.files.end(), [](const RepoFile& f) {
         return extension(f.path) == ".gguf";
     });
-    if (!spec.quant.empty() || (!has_safetensors && has_gguf)) return select_gguf(l, spec, role);
-    if (!has_safetensors) {
+    const bool has_kokoro = std::any_of(l.files.begin(), l.files.end(), [](const RepoFile& f) {
+        return f.path == "kokoro-v1_0.pth" || f.path == "kokoro-v1_1-zh.pth";
+    });
+    if (!spec.quant.empty() || (!has_safetensors && !has_kokoro && has_gguf)) return select_gguf(l, spec, role);
+    if (!has_safetensors && !has_kokoro) {
         fail(l.repo, " has no safetensors weights and no GGUF file (xpu-serve reads either)");
     }
     // Subfolders with weights of their own when the top has weights: other variants of the model.
@@ -219,8 +222,11 @@ Selection select_files(const RepoListing& l, const HubSpec& spec, FileRole role)
         const std::string base = basename(f.path);
         const std::string top = top_folder(f.path);
         if (base == ".gitattributes" || base == ".gitignore") continue;
-        // Fish Audio's codec (codec.pth), which the model reads itself, is the one PyTorch file kept.
-        const bool read_natively = f.path == "codec.pth";
+        // Native PyTorch files read directly: Fish Audio's codec.pth, Kokoro's checkpoint and voices/*.pt.
+        const bool read_natively =
+            f.path == "codec.pth" ||
+            (has_kokoro && (f.path == "kokoro-v1_0.pth" || f.path == "kokoro-v1_1-zh.pth" ||
+                            (top == "voices" && extension(f.path) == ".pt")));
         if (!read_natively && (kOtherWeights.count(extension(f.path)) != 0 || kMedia.count(extension(f.path)) != 0)) {
             continue;
         }

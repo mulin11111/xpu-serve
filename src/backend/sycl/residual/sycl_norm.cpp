@@ -454,9 +454,10 @@ template <typename Y>
 void layer_norm(sycl::queue& q, const float* x, const float* shift, const float* w, const float* b, Y* y, int64_t rows,
                 int64_t width, float eps) {
     const size_t wg = width >= 1024 ? 512 : (width >= 256 ? 256 : 128);
-    // no shift: a row that is always there (w), times zero
-    const float* sp = shift != nullptr ? shift : w;
+    // no shift: a row that is always there (x), times zero
+    const float* sp = shift != nullptr ? shift : x;
     const float on = shift != nullptr ? 1.0f : 0.0f;
+    const bool affine = w != nullptr && b != nullptr;
     syclex::nd_launch(q, sycl::nd_range<1>(static_cast<size_t>(rows) * wg, wg), [=](sycl::nd_item<1> it) {
         const int64_t r = static_cast<int64_t>(it.get_group(0));
         const float* xr = x + r * width;
@@ -474,8 +475,11 @@ void layer_norm(sycl::queue& q, const float* x, const float* shift, const float*
         }
         const float var = sycl::reduce_over_group(it.get_group(), sq, sycl::plus<float>()) / static_cast<float>(width);
         const float inv = 1.0f / sycl::sqrt(var + eps);
-        for (int64_t i = lid; i < width; i += static_cast<int64_t>(wg))
-            yr[i] = static_cast<Y>((xr[i] + on * sp[i] - mean) * inv * w[i] + b[i]);
+        for (int64_t i = lid; i < width; i += static_cast<int64_t>(wg)) {
+            float v = (xr[i] + on * sp[i] - mean) * inv;
+            if (affine) v = v * w[i] + b[i];
+            yr[i] = static_cast<Y>(v);
+        }
     });
 }
 
@@ -515,6 +519,50 @@ void rms_norm_strided(sycl::queue& q, const float* x, const float* w, Y* y, int6
 XS_INSTANTIATE_OUT(float)
 XS_INSTANTIATE_OUT(half)
 #undef XS_INSTANTIATE_OUT
+
+void instance_norm_adain(sycl::queue& q, const float* x, const float* scale, const float* bias, const float* alpha,
+                         const float* beta, float leaky_slope, int act_kind, float* y, int64_t rows, int64_t width,
+                         float eps) {
+    if (rows <= 0 || width <= 0) return;
+    const size_t wg = width >= 1024 ? 512 : (width >= 256 ? 256 : 128);
+    syclex::nd_launch(q, sycl::nd_range<1>(static_cast<size_t>(rows) * wg, wg), [=](sycl::nd_item<1> it) {
+        const auto r = static_cast<int64_t>(it.get_group(0));
+        const auto lid = static_cast<int64_t>(it.get_local_id(0));
+        const auto stride = static_cast<int64_t>(wg);
+        const float* xr = x + r * width;
+        float* yr = y + r * width;
+        float sum = 0.0f;
+        for (int64_t i = lid; i < width; i += stride) sum += xr[i];
+        const float mean =
+            sycl::reduce_over_group(it.get_group(), sum, sycl::plus<float>()) / static_cast<float>(width);
+        float sq = 0.0f;
+        for (int64_t i = lid; i < width; i += stride) {
+            const float d = xr[i] - mean;
+            sq += d * d;
+        }
+        const float var = sycl::reduce_over_group(it.get_group(), sq, sycl::plus<float>()) / static_cast<float>(width);
+        const float a_mul = (1.0f / sycl::sqrt(var + eps)) * scale[r];
+        const float b_add = bias[r] - mean * a_mul;
+        if (act_kind == 1) {
+            const float al = alpha[r];
+            const float be = beta[r];
+            for (int64_t i = lid; i < width; i += stride) {
+                const float u = xr[i] * a_mul + b_add;
+                const float s = sycl::sin(al * u);
+                yr[i] = u + be * (s * s);
+            }
+        } else if (act_kind == 2) {
+            for (int64_t i = lid; i < width; i += stride) {
+                const float u = xr[i] * a_mul + b_add;
+                yr[i] = u > 0.0f ? u : u * leaky_slope;
+            }
+        } else {
+            for (int64_t i = lid; i < width; i += stride) {
+                yr[i] = xr[i] * a_mul + b_add;
+            }
+        }
+    });
+}
 
 void l2_clip(sycl::queue& q, const float* x, float* y, int64_t rows, int64_t width, float threshold, float eps) {
     const size_t wg = width >= 1024 ? 512 : (width >= 256 ? 256 : (width >= 128 ? 128 : (width >= 32 ? 32 : 16)));

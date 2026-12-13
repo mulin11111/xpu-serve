@@ -29,6 +29,14 @@ void conv_xmx_pack(sycl::queue& q, const half* w, void* packed, int64_t o, int64
 void conv_xmx(sycl::queue& q, const float* x, const void* packed, const float* bias, float* out, int64_t c, int64_t h,
               int64_t w, int64_t o, int kernel, bool up2);
 
+// Direct implicit-GEMM 1D convolution on the matrix engines (sycl_conv1d_xmx.cpp): N=1, H=1, stride 1, groups 1,
+// same-length (pad_left + pad_right == dilation * (kw - 1) <= 128), C and O multiples of 16, any L (even or odd).
+bool conv1d_xmx_fits(int64_t c, int64_t o, int kw, int dilation, int pad_left, int pad_right);
+size_t conv1d_xmx_packed_bytes(int64_t o, int64_t c, int kw);
+void conv1d_xmx_pack(sycl::queue& q, const half* w, void* packed, int64_t o, int64_t c, int kw);
+void conv1d_xmx(sycl::queue& q, const float* x, const void* packed, const float* bias, float* out, int64_t c, int64_t l,
+                int64_t o, int kw, int dilation, int pad_left, int pad_right);
+
 // out [N, O, HO, WO] from x [N, C, H, W]; w in f16 or f32, bias [O] or null.
 template <typename W>
 void conv2d(sycl::queue& q, Scratch& scratch, const float* x, const W* w, const float* bias, float* out,
