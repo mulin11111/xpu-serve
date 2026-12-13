@@ -70,7 +70,7 @@ struct SelectorTable {
 bool dflash_selector_fits(int64_t k, int64_t r, int64_t local_bytes);
 void dflash_selector(sycl::queue& q, const float* unary, const int32_t* cand, const int32_t* anchor,
                      const float* hidden, const SelectorTable& pred, const SelectorTable& succ, float* scores,
-                     int64_t n, int64_t k, int64_t r);
+                     int64_t n, int64_t k, int64_t r, bool xmx = false);
 // Fused pairwise dot product out[i][j][c] = sum_d a[i][j][d] * b[i][c][d] (sycl_selector.cpp, DSpine's refinement).
 bool pair_dot_fits(int64_t k, int64_t r, int64_t local_bytes);
 void pair_dot(sycl::queue& q, const float* a, const float* b, float* out, int64_t n, int64_t k, int64_t r);

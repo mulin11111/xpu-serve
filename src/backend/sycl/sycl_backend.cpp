@@ -5318,7 +5318,8 @@ private:
                     };
                     sycl_be::dflash_selector(q_, read_f32(0), reinterpret_cast<const int32_t*>(ptr(p, reads_[i][1])),
                                              reinterpret_cast<const int32_t*>(ptr(p, reads_[i][2])), read_f32(3),
-                                             table_of(4), table_of(5), out, sp.n, sp.k, sp.r);
+                                             table_of(4), table_of(5), out, sp.n, sp.k, sp.r,
+                                             attention_.xmx && precision_ != DType::F32);
                     return;
                 }
                 if (add_norm_[i] >= 0) {  // the sum and its RmsNorm in one pass (plan_add_norm)

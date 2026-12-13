@@ -78,7 +78,9 @@ TEST_SUITE("device selector" * doctest::skip(!dev::enabled())) {
         const Case cases[] = {
             {1, 4, 64, CbKind::F32, 101},   {7, 16, 256, CbKind::F16, 102},  {7, 16, 256, CbKind::Q8, 103},
             {15, 16, 256, CbKind::Q8, 104}, {7, 16, 256, CbKind::Q4, 105},   {7, 16, 128, CbKind::Q4G64, 106},
-            {5, 3, 48, CbKind::F16, 107},
+            {5, 3, 48, CbKind::F16, 107},   {4, 8, 32, CbKind::F16, 108},    {3, 9, 50, CbKind::F16, 109},
+            {16, 16, 512, CbKind::F16, 110}, {48, 16, 256, CbKind::F16, 111}, {16, 32, 256, CbKind::F16, 112},
+            {4, 16, 640, CbKind::F16, 113},
         };
         const auto cpu = make_cpu_ref_backend();
         for (const Case& c : cases) {

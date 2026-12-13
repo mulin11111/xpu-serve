@@ -22,5 +22,20 @@ void launch_dflash_selector(
     xs::sycl_be::SelectorTable st;
     st.data = succ;
     st.dtype = xs::DType::F16;
-    xs::sycl_be::dflash_selector(q, unary, cand, anchor, hidden, pt, st, scores, n, k, r);
+    static const bool has_xmx = [&]() {
+        namespace syclex = sycl::ext::oneapi::experimental;
+        using syclex::matrix::matrix_type;
+        try {
+            for (const auto& c : q.get_device().get_info<syclex::info::device::matrix_combinations>()) {
+                if (c.atype == matrix_type::fp16 && c.btype == matrix_type::fp16 && c.ctype == matrix_type::fp32 &&
+                    c.dtype == matrix_type::fp32 && c.nsize == 16 && c.ksize == 16 &&
+                    (c.msize == 8 || c.max_msize >= 8)) {
+                    return true;
+                }
+            }
+        } catch (const sycl::exception&) {
+        }
+        return false;
+    }();
+    xs::sycl_be::dflash_selector(q, unary, cand, anchor, hidden, pt, st, scores, n, k, r, has_xmx);
 }

@@ -12,6 +12,7 @@
 #include <cstdint>
 
 #include "backend/sycl/core/sycl_launch.h"
+#include "backend/sycl/core/sycl_xmx.h"
 #include "backend/sycl/gemm/sycl_gemv_rows.h"
 #include "util/error.h"
 
@@ -105,6 +106,376 @@ inline void dot_rows(const sycl::sub_group& sg, int lane, const float* a_row, co
     }
 }
 
+// Zero-a_slm, 1D-block-read XMX kernel (BK = 32) for FP16 pred/succ codebooks:
+// - Eliminates a_slm completely via even/odd d-permutation across DPAS steps: each lane loads (d = 2*l, 2*l+1) of
+//   pred directly into registers via uniform 64B 1D subgroup block reads, feeding lo16/hi16 straight into fdpas_8_8.
+// - Only succ * hidden is transposed through a conflict-free XOR-swizzled b_slm (halving SLM footprint and eliminating
+//   all A SLM writes and 16-bit SLM reads).
+// - Issues succ loads before pred loads so succ scaling + b_slm transpose overlap with pred DRAM return latency.
+// - Supports SG_K up to 16 (512 elements/step) with SINGLE_STEP specialization to remove K-loop control and extra
+//   subgroup barriers when r <= SG_K * 32.
+constexpr int kSelectorBk = 32;
+
+inline uint32_t pack_scaled_u1_hf(uint32_t raw, h2_v h2_hf) {
+    const h2_v s0 = sycl::bit_cast<h2_v>(raw) * h2_hf;
+    return sycl::bit_cast<uint32_t>(s0);
+}
+
+inline uint32_t selector_block_load_u32(const half* p, int lane) {
+#ifdef __SYCL_DEVICE_ONLY__
+    (void)lane;
+    return __builtin_IB_simd_block_read_1_global(reinterpret_cast<const unsigned*>(p));
+#else
+    return reinterpret_cast<const uint32_t*>(p)[lane];
+#endif
+}
+
+template <int TILE_M, int TILE_N, int SG_K, bool SINGLE_STEP>
+void launch_dflash_selector_xmx(sycl::queue& q, const float* unary, const int32_t* cand, const int32_t* anchor,
+                                const float* hidden, const half* pred, const half* succ, float* scores, int n, int k,
+                                int r, bool aligned_block_32) {
+    static_assert(TILE_M == 8 || TILE_M == 16);
+    static_assert(TILE_N == 8 || TILE_N == 16);
+    static_assert(SG_K == 1 || SG_K == 4 || SG_K == 8 || SG_K == 16);
+
+    constexpr int M_TILES = TILE_M / 8;
+    constexpr int ROW_U2 = kSelectorBk / 4;  // 8 uint2 = 64 bytes per row
+    constexpr int SLICE_U2 = TILE_N * ROW_U2;
+
+    const int wg_m = (k + TILE_M - 1) / TILE_M;
+    const int wg_n = (k + TILE_N - 1) / TILE_N;
+    const int tiles_per_i = wg_m * wg_n;
+
+    const size_t total_wgs = static_cast<size_t>(n) * static_cast<size_t>(tiles_per_i);
+    const size_t wg_size = static_cast<size_t>(SG_K) * kSubGroup;
+
+    const size_t b_slm_u2_count = static_cast<size_t>(SG_K) * SLICE_U2;
+    const size_t red_slm_u2_count =
+        (SG_K > 1) ? (static_cast<size_t>(SG_K) * static_cast<size_t>(TILE_M) * 8u) : size_t(0);
+    const size_t slm_u2_count = b_slm_u2_count + red_slm_u2_count;
+
+    syclex::submit(q, [&](sycl::handler& h) {
+        sycl::local_accessor<sycl::uint2, 1> slm(sycl::range<1>(slm_u2_count), h);
+        syclex::nd_launch(h, sycl::nd_range<1>(total_wgs * wg_size, wg_size),
+                          [=](sycl::nd_item<1> it) [[sycl::reqd_sub_group_size(kSubGroup)]] {
+            const sycl::sub_group sg = it.get_sub_group();
+            const int lane = static_cast<int>(sg.get_local_linear_id());
+            const int sg_k = static_cast<int>(sg.get_group_linear_id());
+            const int wg_id = static_cast<int>(it.get_group(0));
+
+            int i = 0, tm = 0, tn = 0;
+            if (tiles_per_i == 1) {
+                i = wg_id;
+            } else if (tiles_per_i == 2) {
+                i = wg_id >> 1;
+                if (wg_n == 1) {
+                    tm = wg_id & 1;
+                } else {
+                    tn = wg_id & 1;
+                }
+            } else {
+                i = wg_id >> 2;
+                tm = (wg_id >> 1) & 1;
+                tn = wg_id & 1;
+            }
+
+            const int j_base = tm * TILE_M;
+            const int c_base = tn * TILE_N;
+            const int c_col = c_base + lane;
+
+            const int32_t* sender_row = (i == 0) ? anchor : (cand + static_cast<size_t>(i - 1) * k);
+            const int32_t* cand_row = cand + static_cast<size_t>(i) * k;
+            const float* hr = hidden + static_cast<size_t>(i) * r;
+
+            const int my_j = j_base + lane;
+            const size_t my_pred_off = (lane < TILE_M && my_j < k)
+                                           ? static_cast<size_t>(sender_row[my_j]) * static_cast<size_t>(r)
+                                           : size_t(0);
+            const int my_c = c_base + lane;
+            const size_t my_succ_off = (lane < TILE_N && my_c < k)
+                                           ? static_cast<size_t>(cand_row[my_c]) * static_cast<size_t>(r)
+                                           : size_t(0);
+
+            const size_t d0_init = static_cast<size_t>(sg_k * kSelectorBk);
+            const uintptr_t my_pred_addr =
+                reinterpret_cast<uintptr_t>(pred) + (my_pred_off + d0_init) * sizeof(half);
+            const uintptr_t my_succ_addr =
+                reinterpret_cast<uintptr_t>(succ) + (my_succ_off + d0_init) * sizeof(half);
+
+            sycl::uint2* slm_base = slm.template get_multi_ptr<sycl::access::decorated::no>().get();
+            sycl::uint2* b_slm_u2 = slm_base + sg_k * SLICE_U2;
+            uint32_t* b_slm_u1 = reinterpret_cast<uint32_t*>(b_slm_u2);
+
+            float8_v acc[M_TILES];
+            #pragma unroll
+            for (int mt = 0; mt < M_TILES; ++mt) {
+                acc[mt] = float8_v{0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+            }
+
+            constexpr int k_stride = SG_K * kSelectorBk;
+            using lid_t = sycl::sub_group::linear_id_type;
+
+            auto process_k_slice = [&](int d0, int d0_delta) {
+                uint32_t p_buf[TILE_M];
+
+                if (aligned_block_32 && (d0 + kSelectorBk <= r)) {
+                    const sycl::float2 h2 = reinterpret_cast<const sycl::float2*>(hr + d0)[lane];
+                    const h2_v h2_hf = {static_cast<_Float16>(h2.x()), static_cast<_Float16>(h2.y())};
+
+                    uint32_t s_buf[TILE_N];
+
+                    if (c_base + TILE_N <= k) {
+                        #pragma unroll
+                        for (int m = 0; m < TILE_N; ++m) {
+                            const uintptr_t addr = sycl::group_broadcast(sg, my_succ_addr, static_cast<lid_t>(m));
+                            s_buf[m] = selector_block_load_u32(reinterpret_cast<const half*>(addr) + d0_delta, lane);
+                        }
+                    } else {
+                        #pragma unroll
+                        for (int m = 0; m < TILE_N; ++m) {
+                            if (c_base + m < k) {
+                                const uintptr_t addr = sycl::group_broadcast(sg, my_succ_addr, static_cast<lid_t>(m));
+                                s_buf[m] =
+                                    selector_block_load_u32(reinterpret_cast<const half*>(addr) + d0_delta, lane);
+                            }
+                        }
+                    }
+
+                    if (j_base + TILE_M <= k) {
+                        #pragma unroll
+                        for (int m = 0; m < TILE_M; ++m) {
+                            const uintptr_t addr = sycl::group_broadcast(sg, my_pred_addr, static_cast<lid_t>(m));
+                            p_buf[m] = selector_block_load_u32(reinterpret_cast<const half*>(addr) + d0_delta, lane);
+                        }
+                    } else {
+                        #pragma unroll
+                        for (int m = 0; m < TILE_M; ++m) {
+                            if (j_base + m < k) {
+                                const uintptr_t addr = sycl::group_broadcast(sg, my_pred_addr, static_cast<lid_t>(m));
+                                p_buf[m] =
+                                    selector_block_load_u32(reinterpret_cast<const half*>(addr) + d0_delta, lane);
+                            } else {
+                                p_buf[m] = 0u;
+                            }
+                        }
+                    }
+
+                    if (c_base + TILE_N <= k) {
+                        #pragma unroll
+                        for (int m = 0; m < TILE_N; ++m) {
+                            const int sw = ((m >> 1) & 7) << 1;
+                            b_slm_u1[m * 16 + (lane ^ sw)] = pack_scaled_u1_hf(s_buf[m], h2_hf);
+                        }
+                    } else {
+                        #pragma unroll
+                        for (int m = 0; m < TILE_N; ++m) {
+                            if (c_base + m < k) {
+                                const int sw = ((m >> 1) & 7) << 1;
+                                b_slm_u1[m * 16 + (lane ^ sw)] = pack_scaled_u1_hf(s_buf[m], h2_hf);
+                            }
+                        }
+                    }
+                } else {
+                    const int d_q = d0 + 2 * lane;
+                    const float h0 = (d_q + 0 < r) ? hr[d_q + 0] : 0.0f;
+                    const float h1 = (d_q + 1 < r) ? hr[d_q + 1] : 0.0f;
+
+                    #pragma unroll
+                    for (int m = 0; m < TILE_N; ++m) {
+                        if (c_base + m < k) {
+                            const size_t off = sycl::group_broadcast(sg, my_succ_off, static_cast<lid_t>(m));
+                            const half* sr = succ + off;
+                            h2_v b0;
+                            b0[0] = (d_q + 0 < r) ? static_cast<_Float16>(static_cast<float>(sr[d_q + 0]) * h0)
+                                                  : static_cast<_Float16>(0.0f);
+                            b0[1] = (d_q + 1 < r) ? static_cast<_Float16>(static_cast<float>(sr[d_q + 1]) * h1)
+                                                  : static_cast<_Float16>(0.0f);
+                            const int sw = ((m >> 1) & 7) << 1;
+                            b_slm_u1[m * 16 + (lane ^ sw)] = sycl::bit_cast<uint32_t>(b0);
+                        }
+                    }
+
+                    #pragma unroll
+                    for (int m = 0; m < TILE_M; ++m) {
+                        if (j_base + m < k) {
+                            const size_t off = sycl::group_broadcast(sg, my_pred_off, static_cast<lid_t>(m));
+                            const half* pr = pred + off;
+                            const uint32_t a0 = (d_q + 0 < r) ? sycl::bit_cast<uint16_t>(pr[d_q + 0]) : 0u;
+                            const uint32_t a1 = (d_q + 1 < r) ? sycl::bit_cast<uint16_t>(pr[d_q + 1]) : 0u;
+                            p_buf[m] = a0 | (a1 << 16);
+                        } else {
+                            p_buf[m] = 0u;
+                        }
+                    }
+                }
+
+                sycl::group_barrier(sg);
+
+                int8_v b_even, b_odd;
+                if (c_col < k) {
+                    const sycl::uint2* b_row = b_slm_u2 + lane * ROW_U2;
+                    const int sw2 = (lane >> 1) & 7;
+                    #pragma unroll
+                    for (int u = 0; u < 8; ++u) {
+                        const sycl::uint2 v = b_row[u ^ sw2];
+                        const uint32_t vx = v.x();
+                        const uint32_t vy = v.y();
+                        b_even[u] = static_cast<int32_t>((vx & 0xFFFFu) | (vy << 16));
+                        b_odd[u] = static_cast<int32_t>((vx >> 16) | (vy & 0xFFFF0000u));
+                    }
+                } else {
+                    b_even = int8_v{0, 0, 0, 0, 0, 0, 0, 0};
+                    b_odd = int8_v{0, 0, 0, 0, 0, 0, 0, 0};
+                }
+
+                #pragma unroll
+                for (int mt = 0; mt < M_TILES; ++mt) {
+                    const int j_loc = mt * 8;
+                    if (j_base + j_loc < k) {
+                        short8_v a_even;
+                        #pragma unroll
+                        for (int m = 0; m < 8; ++m) a_even[m] = static_cast<short>(p_buf[j_loc + m]);
+                        acc[mt] = __builtin_IB_sub_group16_fdpas_f_f_hf_hf_8_8(acc[mt], a_even, b_even);
+                    }
+                }
+                #pragma unroll
+                for (int mt = 0; mt < M_TILES; ++mt) {
+                    const int j_loc = mt * 8;
+                    if (j_base + j_loc < k) {
+                        short8_v a_odd;
+                        #pragma unroll
+                        for (int m = 0; m < 8; ++m) a_odd[m] = static_cast<short>(p_buf[j_loc + m] >> 16);
+                        acc[mt] = __builtin_IB_sub_group16_fdpas_f_f_hf_hf_8_8(acc[mt], a_odd, b_odd);
+                    }
+                }
+            };
+
+            if constexpr (SINGLE_STEP) {
+                const int d0 = sg_k * kSelectorBk;
+                if (d0 < r) process_k_slice(d0, 0);
+            } else {
+                for (int d0 = sg_k * kSelectorBk, d0_delta = 0; d0 < r; d0 += k_stride, d0_delta += k_stride) {
+                    process_k_slice(d0, d0_delta);
+                    if (d0 + k_stride < r) sycl::group_barrier(sg);
+                }
+            }
+
+            const float* un = unary + static_cast<size_t>(i) * k;
+            float* out_base = scores + static_cast<size_t>(i) * k * k;
+
+            if constexpr (SG_K == 1) {
+                if (c_col < k) {
+                    const float u = un[c_col];
+                    #pragma unroll
+                    for (int mt = 0; mt < M_TILES; ++mt) {
+                        const int j_loc = mt * 8;
+                        if (j_base + j_loc < k) {
+                            #pragma unroll
+                            for (int m = 0; m < 8; ++m) {
+                                if (j_base + j_loc + m < k) {
+                                    out_base[(j_base + j_loc + m) * k + c_col] = u + acc[mt][m];
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                float* red_slm = reinterpret_cast<float*>(slm_base + b_slm_u2_count);
+                constexpr int MAT_ELEMS = TILE_M * 16;
+
+                if (c_col < k) {
+                    float* my_red = red_slm + sg_k * MAT_ELEMS;
+                    #pragma unroll
+                    for (int mt = 0; mt < M_TILES; ++mt) {
+                        const int j_loc = mt * 8;
+                        if (j_base + j_loc < k) {
+                            #pragma unroll
+                            for (int m = 0; m < 8; ++m) {
+                                if (j_base + j_loc + m < k) my_red[(j_loc + m) * 16 + lane] = acc[mt][m];
+                            }
+                        }
+                    }
+                }
+
+                sycl::group_barrier(it.get_group());
+
+                const int rows_in_tile = sycl::min(TILE_M, k - j_base);
+                if (sg_k < rows_in_tile && c_col < k) {
+                    const float u = un[c_col];
+                    for (int j_loc = sg_k; j_loc < rows_in_tile; j_loc += SG_K) {
+                        const int red_off = j_loc * 16 + lane;
+                        float sum = 0.0f;
+                        if constexpr (SG_K == 16) {
+                            float v[16];
+                            #pragma unroll
+                            for (int s = 0; s < 16; ++s) v[s] = red_slm[s * MAT_ELEMS + red_off];
+                            const float a0 = (v[0] + v[1]) + (v[2] + v[3]);
+                            const float a1 = (v[4] + v[5]) + (v[6] + v[7]);
+                            const float a2 = (v[8] + v[9]) + (v[10] + v[11]);
+                            const float a3 = (v[12] + v[13]) + (v[14] + v[15]);
+                            sum = (a0 + a1) + (a2 + a3);
+                        } else if constexpr (SG_K == 8) {
+                            float v[8];
+                            #pragma unroll
+                            for (int s = 0; s < 8; ++s) v[s] = red_slm[s * MAT_ELEMS + red_off];
+                            sum = ((v[0] + v[1]) + (v[2] + v[3])) + ((v[4] + v[5]) + (v[6] + v[7]));
+                        } else {
+                            float v[4];
+                            #pragma unroll
+                            for (int s = 0; s < 4; ++s) v[s] = red_slm[s * MAT_ELEMS + red_off];
+                            sum = (v[0] + v[1]) + (v[2] + v[3]);
+                        }
+                        out_base[(j_base + j_loc) * k + c_col] = u + sum;
+                    }
+                }
+            }
+        });
+    });
+}
+
+template <int TILE_M, int TILE_N>
+void dispatch_selector_xmx_r(sycl::queue& q, const float* unary, const int32_t* cand, const int32_t* anchor,
+                             const float* hidden, const half* pred, const half* succ, float* scores, int n, int k,
+                             int r, bool aligned_block_32) {
+    if (r <= 32) {
+        launch_dflash_selector_xmx<TILE_M, TILE_N, 1, true>(q, unary, cand, anchor, hidden, pred, succ, scores, n, k,
+                                                            r, aligned_block_32);
+    } else if (r <= 128) {
+        launch_dflash_selector_xmx<TILE_M, TILE_N, 4, true>(q, unary, cand, anchor, hidden, pred, succ, scores, n, k,
+                                                            r, aligned_block_32);
+    } else if (r <= 256) {
+        launch_dflash_selector_xmx<TILE_M, TILE_N, 8, true>(q, unary, cand, anchor, hidden, pred, succ, scores, n, k,
+                                                            r, aligned_block_32);
+    } else if (r <= 512) {
+        launch_dflash_selector_xmx<TILE_M, TILE_N, 16, true>(q, unary, cand, anchor, hidden, pred, succ, scores, n, k,
+                                                             r, aligned_block_32);
+    } else {
+        launch_dflash_selector_xmx<TILE_M, TILE_N, 16, false>(q, unary, cand, anchor, hidden, pred, succ, scores, n, k,
+                                                              r, aligned_block_32);
+    }
+}
+
+void dflash_selector_f16_xmx(sycl::queue& q, const float* unary, const int32_t* cand, const int32_t* anchor,
+                             const float* hidden, const half* pred, const half* succ, float* scores, int n, int k,
+                             int r) {
+    const bool aligned_block_32 = ((r & 7) == 0) && ((reinterpret_cast<uintptr_t>(pred) & 15u) == 0u) &&
+                                  ((reinterpret_cast<uintptr_t>(succ) & 15u) == 0u) &&
+                                  ((reinterpret_cast<uintptr_t>(hidden) & 7u) == 0u);
+    if (k <= 8) {
+        dispatch_selector_xmx_r<8, 8>(q, unary, cand, anchor, hidden, pred, succ, scores, n, k, r, aligned_block_32);
+    } else if (k <= 16) {
+        if (n <= 40) {
+            dispatch_selector_xmx_r<8, 16>(q, unary, cand, anchor, hidden, pred, succ, scores, n, k, r,
+                                           aligned_block_32);
+        } else {
+            dispatch_selector_xmx_r<16, 16>(q, unary, cand, anchor, hidden, pred, succ, scores, n, k, r,
+                                            aligned_block_32);
+        }
+    } else {
+        dispatch_selector_xmx_r<16, 16>(q, unary, cand, anchor, hidden, pred, succ, scores, n, k, r, aligned_block_32);
+    }
+}
+
 }  // namespace
 
 bool dflash_selector_fits(int64_t k, int64_t r, int64_t local_bytes) {
@@ -115,8 +486,14 @@ bool dflash_selector_fits(int64_t k, int64_t r, int64_t local_bytes) {
 
 void dflash_selector(sycl::queue& q, const float* unary, const int32_t* cand, const int32_t* anchor,
                      const float* hidden, const SelectorTable& pred, const SelectorTable& succ, float* scores,
-                     int64_t n, int64_t k, int64_t r) {
+                     int64_t n, int64_t k, int64_t r, bool xmx) {
     XS_CHECK(n >= 1 && k >= 1 && k <= kSelectorMaxK && r >= 1, "dflash_selector: bad shape n=", n, " k=", k, " r=", r);
+    if (xmx && pred.dtype == DType::F16 && succ.dtype == DType::F16) {
+        dflash_selector_f16_xmx(q, unary, cand, anchor, hidden, static_cast<const half*>(pred.data),
+                                static_cast<const half*>(succ.data), scores, static_cast<int>(n), static_cast<int>(k),
+                                static_cast<int>(r));
+        return;
+    }
     const size_t wg = static_cast<size_t>(k * kSubGroup);
     const size_t slm_floats = static_cast<size_t>(2 * k * r);
     const SelectorTable p_tbl = pred;
