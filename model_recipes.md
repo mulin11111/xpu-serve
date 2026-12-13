@@ -31,6 +31,8 @@ APIs look; the numbers live here.
   - [Qwen3 (0.6B to 32B, 30B-A3B)](#qwen3-06b-to-32b-30b-a3b)
   - [Llama 3 (3.1, 3.2, 3.3)](#llama-3-31-32-33)
   - [Inkling-2-Mini](#inkling-2-mini)
+  - [ZAYA1.5-8B-Diffusion](#zaya15-8b-diffusion)
+  - [Nanbeige4.3-3B](#nanbeige43-3b)
 - [GGUF imports](#gguf-imports)
   - [Importing a GGUF file](#importing-a-gguf-file)
   - [Qwen3.5-4B GGUF](#qwen35-4b-gguf)
@@ -1418,6 +1420,73 @@ Checked against transformers' `Inkling2Loop` in fp32: on a tiny checkpoint (cosi
 tokens equal, on cpu-ref and the GPU), and with the released weights through the lossless GGUF (cosine 1 and 32 of
 32 greedy tokens on all six prompts on cpu-ref in f32). The drafter against a float64 port of its math
 ([DSpark](#dspark-inkling-2s-drafter)).
+
+### ZAYA1.5-8B-Diffusion
+
+Self-speculative diffusion mixture-of-experts model from Zyphra (`Zyphra/ZAYA1.5-8B-Diffusion`, Apache-2.0): 8.8B total
+parameters (1.3B active) plus 0.67B built-in Markov draft heads (19.02 GB in BF16, packs to 6.42 GB in q4). Uses
+Compressed Convolutional Attention (CCA), 16 routed experts + shared expert, and the `zaya` hybrid thinking /
+`<zyphra_tool_call>` chat dialect. Runs standard autoregressive decode or lossless single-forward diffusion
+(`--spec single_forward` / `--spec diffusion`, verifying 8 tokens and drafting a 16-mask canvas in one joint 24-row
+forward pass — greedy output is identical to AR).
+
+**Reference (original BF16 checkpoint, AR):**
+```bash
+xpu-serve serve -hf Zyphra/ZAYA1.5-8B-Diffusion --device GPU
+```
+
+**Optimized (q4 pack, single-forward diffusion):**
+```bash
+xpu-serve convert -hf Zyphra/ZAYA1.5-8B-Diffusion --out ~/models/zaya15-8b-q4 --quant q4
+xpu-serve serve ~/models/zaya15-8b-q4 --device GPU --spec single_forward
+```
+
+Measured on an Intel Arc Pro B60 (24 GB) and an Intel Arc B390 (integrated GPU), greedy (`temperature=0`):
+
+| Device, weights | GPU memory | Prefill | Decode (AR) | Single-forward (`--spec single_forward`) | Acceptance (`tok/pass`) |
+|---|---|---|---|---|---|
+| Arc Pro B60, original BF16 | 16.8 GiB | — | 88.5 tok/s | — | — |
+| Arc Pro B60, q4 pack (mixed) | 5.6 GiB | 722–1,001 tok/s | 106–118 tok/s | 95.7 tok/s | 3.03 |
+| Arc Pro B60, q4 pack (code) | 5.6 GiB | — | 106–118 tok/s | 128.3 tok/s | 4.26 (`0.48 ms/draft`) |
+| Arc Pro B60, q4 pack (tool calling + thinking) | 5.6 GiB | — | 106–118 tok/s | 137.3 tok/s | 4.24 |
+| Arc B390, q4 pack (code) | 5.6 GiB | — | 61.6 tok/s | 93.6 tok/s | 6.33 (1.52× AR) |
+| Arc B390, q4 pack (SQL) | 5.6 GiB | — | 58.5 tok/s | 64.5 tok/s | 4.31 (1.10× AR) |
+| Arc B390, q4 pack (aggregate, 4 prompts) | 5.6 GiB | — | 58.2 tok/s | 48.6 tok/s | 3.19 (0.84× AR) |
+
+- Single-forward diffusion is a win on structured output (code, SQL, tool calling, reasoning) where acceptance exceeds
+  ~3.9 tokens/pass; on open-ended prose, plain AR (`--spec off`, the default) is faster because a 24-row joint pass
+  activates more of the 16 MoE experts per step.
+- Parity verified against Hugging Face fp32 on a tiny checkpoint (cpu-ref and SYCL Arc Pro B60): cosine `1.000000`,
+  max `|diff| 7.45e-7`, 32/32 greedy exact; single-forward canvas hidden states & Markov drafts exact to `1e-4`, and
+  100% token-for-token AR == single-forward greedy match on cpu-ref and SYCL f32/f16.
+
+### Nanbeige4.3-3B
+
+Looped Llama-family chat model (`Nanbeige/Nanbeige4.3-3B`, `model_type: "nanbeige"`): 22 physical transformer layers
+executed twice (`num_loops = 2`, 44 independent KV cache slots) with an inter-loop `model.norm`, `head_dim = 128`,
+GQA 48/8, RoPE `theta = 120M`, `vocab_size = 166,144`, `Metaspace` `prepend_scheme = "first"`, and `qwen3_5` thinking
+(`<think>...</think>`) + XML tool-call parsing (`reasoning_content` and `content` separated on `/v1/chat/completions`).
+
+**Reference (original BF16 checkpoint):**
+```bash
+xpu-serve serve -hf Nanbeige/Nanbeige4.3-3B --device GPU
+```
+
+**Optimized (q4 pack):**
+```bash
+xpu-serve convert -hf Nanbeige/Nanbeige4.3-3B --out ~/models/nanbeige43-3b-q4 --quant q4 --method rtn
+xpu-serve serve ~/models/nanbeige43-3b-q4 --device GPU
+```
+
+Measured on an Intel Arc Pro B60 (24 GB):
+
+| Weights | Disk size | GPU memory | Prefill | Decode |
+|---|---|---|---|---|
+| Original BF16 | 8.34 GB | 7.8 GiB | 576.5 tok/s | 23.3 tok/s (317 GB/s across 2 loops) |
+| q4 pack (`rtn`) | 2.83 GB | 2.6 GiB | 730.6 tok/s | 73.6 tok/s |
+
+- Because each decode token traverses all 22 physical layers twice (44 effective layers), BF16 decode reads ~13.6 GB
+  per token (`23.3 tok/s`); packing to q4 triples decode speed to `73.6 tok/s` while cutting VRAM to `2.6 GiB`.
 
 ## GGUF imports
 

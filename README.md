@@ -40,7 +40,8 @@ optimized one) and what was measured**; this page says what is supported and how
   (dense and mixture of experts), Qwen4-35B-A3B (a gated residual of 4 streams, an n-gram embedding from a host
   table, sparse attention; 90k tokens of context on one B60, 262k with its q8 pack on two), Ornith-1.5-35B-A3B,
   SenseNova-Loop-9B (layers run in a loop inside hyper-connections), LFM3, Inkling 2 Mini (a looped mixture of
-  experts without rotary positions)
+  experts without rotary positions), ZAYA1.5-8B-Diffusion (self-speculative diffusion MoE with `--spec single_forward`),
+  Nanbeige4.3-3B (looped Llama)
 - ✅ **Image input** (Gemma 4 E2B / E4B / 12B / 26B-A4B / 31B, MedGemma 2 E4B / 26B-A4B, Qwen3.5 / Qwen3.6 /
   Qwen3.8, Qwen4-35B-A3B, Qwen3-Omni, Inkling 2 Mini), as base64 `data:` URLs; from a GGUF file with its vision
   tower's file (`mmproj-*.gguf`) too
@@ -121,7 +122,8 @@ Each model's recipe has its commands and numbers.
 | Llama 3.1 / 3.2 / 3.3 | language | `meta-llama/Llama-3.1-8B-Instruct`, `Llama-3.2-1B-Instruct`, ... (gated; `unsloth/` copies are not) | original, q8 / q4 pack | [recipe](model_recipes.md#llama-3-31-32-33) |
 | Inkling-2-Mini | language, MoE | `thinkingmachines/Inkling-2-Mini`, `unsloth/Inkling-2-Mini-GGUF` | q8 / q4 pack, GGUF | [recipe](model_recipes.md#inkling-2-mini), [GGUF](model_recipes.md#inkling-2-mini-gguf) |
 | Inkling-2-Mini Uncensored | language, MoE | `AtomicChat/Inkling-2-Mini-Uncensored-GGUF` | GGUF Q4_K, IQ3_S, IQ2_M | [GGUF](model_recipes.md#inkling-2-mini-uncensored-gguf) |
-| ZAYA1.5-8B-Diffusion | language, MoE, diffusion | `Zyphra/ZAYA1.5-8B-Diffusion` | original, q4 pack | `--spec single_forward` |
+| ZAYA1.5-8B-Diffusion | language, MoE, diffusion | `Zyphra/ZAYA1.5-8B-Diffusion` | original, q4 pack | [recipe](model_recipes.md#zaya15-8b-diffusion) |
+| Nanbeige4.3-3B | language (looped) | `Nanbeige/Nanbeige4.3-3B` | original, q4 pack | [recipe](model_recipes.md#nanbeige43-3b) |
 | Clef-Flash | decision | `Cloudflare/clef-flash` | original, q8 / q4 pack, GGUF | [recipe](model_recipes.md#clef-flash) |
 | Clef | decision | `ggml-org/Clef-GGUF` (of `Cloudflare/clef`) | GGUF Q4_K_M | [recipe](model_recipes.md#clef) |
 | pplx-decider-flash-v1.2 | decision | `perplexity-ai/pplx-decider-flash-v1.2` | original, q8 / q4 pack | [recipe](model_recipes.md#pplx-decider-flash-v12) |
