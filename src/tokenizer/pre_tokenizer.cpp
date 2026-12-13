@@ -112,7 +112,7 @@ public:
     SplitPreTokenizer(std::string pattern, std::unique_ptr<RegexSplitter> regex, SplitBehavior behavior, bool invert)
         : pattern_(std::move(pattern)), regex_(std::move(regex)), behavior_(behavior), invert_(invert) {}
 
-    std::vector<std::string> split(std::vector<std::string> pieces) const override {
+    std::vector<std::string> split(std::vector<std::string> pieces, bool /*at_start*/) const override {
         std::vector<std::string> out;
         for (const std::string& piece : pieces) {
             const auto matches = regex_ ? regex_->find_matches(piece) : find_string(piece, pattern_);
@@ -135,7 +135,7 @@ public:
     ByteLevelPreTokenizer(bool add_prefix_space, std::unique_ptr<RegexSplitter> regex)
         : add_prefix_space_(add_prefix_space), regex_(std::move(regex)) {}
 
-    std::vector<std::string> split(std::vector<std::string> pieces) const override {
+    std::vector<std::string> split(std::vector<std::string> pieces, bool /*at_start*/) const override {
         std::vector<std::string> out;
         for (std::string& piece : pieces) {
             if (piece.empty()) continue;
@@ -155,19 +155,25 @@ private:
     std::unique_ptr<RegexSplitter> regex_;  // null without use_regex
 };
 
-// Hugging Face's Metaspace: spaces become the replacement character, which (prepend_scheme always) is put before each
-// piece that does not start with it; with split, each replacement character starts a new piece.
+// Hugging Face's Metaspace: spaces become the replacement character, which is put before each piece (always) or only
+// before the first piece when it starts at the beginning of the string (first) if it does not already start with it;
+// with split, each replacement character starts a new piece.
 class MetaspacePreTokenizer final : public PreTokenizer {
 public:
-    MetaspacePreTokenizer(std::string replacement, bool prepend, bool split)
+    enum class Prepend { kAlways, kFirst, kNever };
+
+    MetaspacePreTokenizer(std::string replacement, Prepend prepend, bool split)
         : replacement_(std::move(replacement)), prepend_(prepend), split_(split) {}
 
-    std::vector<std::string> split(std::vector<std::string> pieces) const override {
+    std::vector<std::string> split(std::vector<std::string> pieces, bool at_start) const override {
         std::vector<std::string> out;
+        bool is_first = at_start;
         for (const std::string& piece : pieces) {
             if (piece.empty()) continue;
             std::string text = replace_all(piece, " ", replacement_);
-            if (prepend_ && !text.starts_with(replacement_)) text.insert(0, replacement_);
+            const bool prepend = prepend_ == Prepend::kAlways || (prepend_ == Prepend::kFirst && is_first);
+            is_first = false;
+            if (prepend && !text.starts_with(replacement_)) text.insert(0, replacement_);
             if (split_) {
                 const auto spans = to_spans(text, find_string(text, replacement_), false);
                 append_spans(text, apply_behavior(spans, SplitBehavior::kMergedWithNext), out);
@@ -180,7 +186,7 @@ public:
 
 private:
     std::string replacement_;  // one character
-    bool prepend_;
+    Prepend prepend_;
     bool split_;
 };
 
@@ -188,7 +194,7 @@ private:
 // punctuation character (bert.rs is_bert_punc) is a piece of its own.
 class BertPreTokenizer final : public PreTokenizer {
 public:
-    std::vector<std::string> split(std::vector<std::string> pieces) const override {
+    std::vector<std::string> split(std::vector<std::string> pieces, bool /*at_start*/) const override {
         std::vector<std::string> out;
         for (const std::string& piece : pieces) {
             size_t word = 0;  // start of the piece being read
@@ -215,7 +221,7 @@ class DigitsPreTokenizer final : public PreTokenizer {
 public:
     explicit DigitsPreTokenizer(bool individual) : individual_(individual) {}
 
-    std::vector<std::string> split(std::vector<std::string> pieces) const override {
+    std::vector<std::string> split(std::vector<std::string> pieces, bool /*at_start*/) const override {
         std::vector<std::string> out;
         for (const std::string& piece : pieces) {
             std::vector<std::pair<size_t, size_t>> digits;
@@ -244,8 +250,8 @@ public:
         }
     }
 
-    std::vector<std::string> split(std::vector<std::string> pieces) const override {
-        for (const auto& step : steps_) pieces = step->split(std::move(pieces));
+    std::vector<std::string> split(std::vector<std::string> pieces, bool at_start) const override {
+        for (const auto& step : steps_) pieces = step->split(std::move(pieces), at_start);
         return pieces;
     }
     bool byte_level() const override { return !steps_.empty() && steps_.back()->byte_level(); }
@@ -286,10 +292,17 @@ std::unique_ptr<PreTokenizer> make_metaspace(const nlohmann::json& config) {
         fail("tokenizer.json pre_tokenizer 'Metaspace': add_prefix_space false does not match prepend_scheme '",
              scheme, "'");
     }
-    if (scheme != "always" && scheme != "never") {
+    MetaspacePreTokenizer::Prepend prepend = MetaspacePreTokenizer::Prepend::kAlways;
+    if (scheme == "always") {
+        prepend = MetaspacePreTokenizer::Prepend::kAlways;
+    } else if (scheme == "first") {
+        prepend = MetaspacePreTokenizer::Prepend::kFirst;
+    } else if (scheme == "never") {
+        prepend = MetaspacePreTokenizer::Prepend::kNever;
+    } else {
         fail("tokenizer.json pre_tokenizer 'Metaspace' prepend_scheme '", scheme, "' is not supported");
     }
-    return std::make_unique<MetaspacePreTokenizer>(std::move(replacement), scheme == "always",
+    return std::make_unique<MetaspacePreTokenizer>(std::move(replacement), prepend,
                                                    bool_field_or(config, "split", true, kWhat));
 }
 

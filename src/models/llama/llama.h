@@ -29,6 +29,9 @@ struct Config {
     std::optional<blocks::Llama3RopeScaling> llama3_rope;  // rope_type "llama3"; none: plain RoPE
     int64_t max_position = 0;
     bool tie_word_embeddings = false;
+    int64_t num_loops = 1;            // Nanbeige looped Transformer (num_loops > 1 reuses layers with distinct KV slots)
+    bool skip_loop_final_norm = false;  // false: apply model.norm after each loop (Nanbeige4.3)
+    bool is_nanbeige = false;
 };
 
 // config.json of a llama checkpoint. Biases, other activations, other RoPE types (linear, dynamic, yarn, ...) and a

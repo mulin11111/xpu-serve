@@ -88,17 +88,21 @@ public:
 
     std::vector<int32_t> encode(std::string_view text, bool parse_special) const override {
         std::vector<int32_t> ids;
+        bool at_start = true;
         for (const TextSegment& raw : added_.split(text, false, parse_special)) {
             if (raw.token) {
                 ids.push_back(*raw.token);
+                at_start = false;
                 continue;
             }
             const std::string normalized = normalizer_ ? normalizer_->normalize(raw.text) : std::string(raw.text);
             for (const TextSegment& segment : split_normalized(normalized, parse_special)) {
                 if (segment.token) {
                     ids.push_back(*segment.token);
+                    at_start = false;
                 } else {
-                    encode_plain(segment.text, ids);
+                    encode_plain(segment.text, ids, at_start);
+                    if (!segment.text.empty()) at_start = false;
                 }
             }
         }
@@ -108,7 +112,7 @@ public:
     std::vector<int32_t> encode_ordinary(std::string_view text) const override {
         std::vector<int32_t> ids;
         if (text.empty()) return ids;
-        encode_plain(normalizer_ ? normalizer_->normalize(text) : std::string(text), ids);
+        encode_plain(normalizer_ ? normalizer_->normalize(text) : std::string(text), ids, true);
         return ids;
     }
 
@@ -167,12 +171,14 @@ private:
         return {TextSegment{normalized, std::nullopt}};
     }
 
-    void encode_plain(std::string_view text, std::vector<int32_t>& ids) const {
+    void encode_plain(std::string_view text, std::vector<int32_t>& ids, bool at_start) const {
         if (!pre_tokenizer_) {
             model_->tokenize(text, ids);
             return;
         }
-        for (const std::string& piece : pre_tokenizer_->split({std::string(text)})) model_->tokenize(piece, ids);
+        for (const std::string& piece : pre_tokenizer_->split({std::string(text)}, at_start)) {
+            model_->tokenize(piece, ids);
+        }
     }
 
     std::optional<int32_t> config_token_id(const nlohmann::json& config, const char* key) const {

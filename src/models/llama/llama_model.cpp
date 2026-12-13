@@ -73,25 +73,33 @@ private:
         const Value freq = g.constant(cfg_.llama3_rope ? blocks::llama3_rope_inv_freq(theta, d, *cfg_.llama3_rope)
                                                        : blocks::rope_inv_freq(theta, d, d / 2, d / 2));
         Value h = g.gather(weight(g, "model.embed_tokens.weight"), ids);
-        for (int64_t i = 0; i < cfg_.num_layers; ++i) {
-            const std::string label = "layers." + std::to_string(i);
-            const std::string L = "model." + label + ".";
-            Graph::Scope s(g, label);
-            blocks::AttentionSpec spec;
-            spec.heads = cfg_.num_heads;
-            spec.kv_heads = cfg_.num_kv_heads;
-            spec.head_dim = cfg_.head_dim;
-            spec.attrs.scale = static_cast<float>(1.0 / std::sqrt(static_cast<double>(cfg_.head_dim)));
-            spec.kv_label = label;
-            const std::string A = L + "self_attn.";
-            const blocks::AttentionParts parts{.q = proj(g, A + "q_proj.weight"),
-                                               .k = proj(g, A + "k_proj.weight"),
-                                               .v = proj(g, A + "v_proj.weight"),
-                                               .o = proj(g, A + "o_proj.weight")};
-            h = g.add(h, blocks::attention(g, spec, parts, norm(g, h, L + "input_layernorm.weight"), pos, freq).out);
-            const Value y = norm(g, h, L + "post_attention_layernorm.weight");
-            h = g.add(h, blocks::gated_mlp(g, y, proj(g, L + "mlp.gate_proj.weight"), proj(g, L + "mlp.up_proj.weight"),
-                                           proj(g, L + "mlp.down_proj.weight"), blocks::Act::Silu));
+        for (int64_t loop = 0; loop < cfg_.num_loops; ++loop) {
+            for (int64_t i = 0; i < cfg_.num_layers; ++i) {
+                const std::string w_label = "layers." + std::to_string(i);
+                const std::string L = "model." + w_label + ".";
+                const std::string slot =
+                    cfg_.num_loops > 1 ? "layers." + std::to_string(loop * cfg_.num_layers + i) : w_label;
+                Graph::Scope s(g, slot);
+                blocks::AttentionSpec spec;
+                spec.heads = cfg_.num_heads;
+                spec.kv_heads = cfg_.num_kv_heads;
+                spec.head_dim = cfg_.head_dim;
+                spec.attrs.scale = static_cast<float>(1.0 / std::sqrt(static_cast<double>(cfg_.head_dim)));
+                spec.kv_label = slot;
+                const std::string A = L + "self_attn.";
+                const blocks::AttentionParts parts{.q = proj(g, A + "q_proj.weight"),
+                                                   .k = proj(g, A + "k_proj.weight"),
+                                                   .v = proj(g, A + "v_proj.weight"),
+                                                   .o = proj(g, A + "o_proj.weight")};
+                h = g.add(h, blocks::attention(g, spec, parts, norm(g, h, L + "input_layernorm.weight"), pos, freq).out);
+                const Value y = norm(g, h, L + "post_attention_layernorm.weight");
+                h = g.add(h, blocks::gated_mlp(g, y, proj(g, L + "mlp.gate_proj.weight"),
+                                               proj(g, L + "mlp.up_proj.weight"),
+                                               proj(g, L + "mlp.down_proj.weight"), blocks::Act::Silu));
+            }
+            if (cfg_.num_loops > 1 && !cfg_.skip_loop_final_norm && loop + 1 < cfg_.num_loops) {
+                h = norm(g, h, "model.norm.weight");
+            }
         }
         Graph::Scope scope(g, "head");
         const Value rows = norm(g, all_rows ? h : g.slice(h, 0, -1), "model.norm.weight");
@@ -117,12 +125,12 @@ std::unique_ptr<Model> load(const std::filesystem::path& dir, const nlohmann::js
     if (!options.drafter.empty()) fail("llama: --drafter is not supported");
 
     ModelInfo info;
-    info.arch = "llama";
+    info.arch = cfg.is_nanbeige ? "nanbeige" : "llama";
     info.id = cfg::model_id(dir);
     info.vocab_size = cfg.vocab_size;
     info.hidden_size = cfg.hidden_size;
     info.max_position = cfg.max_position;
-    info.dialect = "llama3";
+    info.dialect = cfg.is_nanbeige ? "qwen3_5" : "llama3";
     // <|eot_id|> ends a turn, <|eom_id|> a message to a tool, <|end_of_text|> the text: the instruct checkpoints list
     // all three in generation_config.json and config.json.
     std::vector<int32_t> stops;

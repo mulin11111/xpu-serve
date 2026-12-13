@@ -12,16 +12,28 @@ Config parse_config(const nlohmann::json& t) {
     if (act != "silu") fail("llama: hidden_act '", act, "' is not supported (silu is)");
 
     Config c;
+    c.is_nanbeige = t.contains("model_type") && cfg::get_string(t, "model_type", where) == "nanbeige";
     c.vocab_size = cfg::get_int(t, "vocab_size", where);
     c.hidden_size = cfg::get_int(t, "hidden_size", where);
     c.intermediate_size = cfg::get_int(t, "intermediate_size", where);
     c.num_layers = cfg::get_int(t, "num_hidden_layers", where);
     c.num_heads = cfg::get_int(t, "num_attention_heads", where);
     c.num_kv_heads = cfg::get_int_or(t, "num_key_value_heads", c.num_heads, where);
-    c.head_dim = cfg::get_int_or(t, "head_dim", c.hidden_size / c.num_heads, where);
+    const int64_t default_hd = cfg::get_int_or(t, "kv_channels", c.hidden_size / c.num_heads, where);
+    c.head_dim = cfg::get_int_or(t, "head_dim", default_hd, where);
     c.rms_norm_eps = cfg::get_float(t, "rms_norm_eps", where);
     c.max_position = cfg::get_int(t, "max_position_embeddings", where);
     c.tie_word_embeddings = cfg::get_bool_or(t, "tie_word_embeddings", false, where);
+    if (c.is_nanbeige) {
+        if (t.contains("loop_loss_weights") && t.at("loop_loss_weights").is_array() &&
+            !t.at("loop_loss_weights").empty()) {
+            c.num_loops = static_cast<int64_t>(t.at("loop_loss_weights").size()) + 1;
+        } else {
+            c.num_loops = cfg::get_int_or(t, "num_loops", 1, where);
+        }
+        c.skip_loop_final_norm = cfg::get_bool_or(t, "skip_loop_final_norm", false, where);
+        XS_CHECK(c.num_loops >= 1, "nanbeige: num_loops ", c.num_loops, " must be >= 1");
+    }
     XS_CHECK(c.num_heads > 0 && c.num_kv_heads > 0 && c.num_heads % c.num_kv_heads == 0, "llama: num_attention_heads ",
              c.num_heads, " is not a multiple of num_key_value_heads ", c.num_kv_heads);
     XS_CHECK(c.head_dim > 0 && c.head_dim % 2 == 0, "llama: head_dim ", c.head_dim, " must be even");

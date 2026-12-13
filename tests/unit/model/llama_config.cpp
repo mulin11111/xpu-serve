@@ -97,4 +97,29 @@ TEST_SUITE("llama config") {
         c["rope_scaling"].erase("low_freq_factor");
         CHECK(refused(c).find("low_freq_factor") != std::string::npos);
     }
+
+    TEST_CASE("Nanbeige4.3-3B looped config") {
+        const json nb = json::parse(R"({
+            "architectures": ["NanbeigeForCausalLM"], "attention_bias": false, "bos_token_id": 166100,
+            "eos_token_id": 166101, "head_dim": 128, "hidden_act": "silu", "hidden_size": 3072,
+            "intermediate_size": 10752, "kv_channels": 128, "loop_loss_weights": [],
+            "max_position_embeddings": 524288, "model_type": "nanbeige", "num_attention_heads": 48,
+            "num_hidden_layers": 22, "num_key_value_heads": 8, "num_loops": 2, "rms_norm_eps": 1e-05,
+            "rope_scaling": null, "rope_theta": 120000000, "skip_loop_final_norm": false,
+            "tie_word_embeddings": false, "vocab_size": 166144
+        })");
+        const xs::llama::Config c = xs::llama::parse_config(nb);
+        CHECK(c.is_nanbeige);
+        CHECK(c.num_layers == 22);
+        CHECK(c.num_loops == 2);
+        CHECK_FALSE(c.skip_loop_final_norm);
+        CHECK(c.num_heads == 48);
+        CHECK(c.num_kv_heads == 8);
+        CHECK(c.head_dim == 128);
+        CHECK(c.rope_theta == 120000000.0);
+        CHECK_FALSE(c.llama3_rope.has_value());
+        json with_w = nb;
+        with_w["loop_loss_weights"] = {0.2, 0.3};
+        CHECK(xs::llama::parse_config(with_w).num_loops == 3);
+    }
 }

@@ -118,7 +118,22 @@ TEST_SUITE("tokenizer") {
         const nlohmann::json metaspace = {{"type", "Metaspace"}, {"replacement", "▁"}, {"split", true}};
         nlohmann::json j = metaspace;
         j["prepend_scheme"] = "first";
-        CHECK(pre_tokenizer_error(j) == kMetaspace + " prepend_scheme 'first' is not supported");
+        CHECK(pre_tokenizer_error(j) == "built without error");
+        {
+            const auto pt = xs::tok::make_pre_tokenizer(j);
+            CHECK(pt->split({"hello world"}, true) == Pieces{"▁hello", "▁world"});
+            CHECK(pt->split({"hello world"}, false) == Pieces{"hello", "▁world"});
+            CHECK(pt->split({"foo", "bar"}, true) == Pieces{"▁foo", "bar"});
+            const auto seq = xs::tok::make_pre_tokenizer(
+                {{"type", "Sequence"},
+                 {"pretokenizers",
+                  {{{"type", "Split"}, {"pattern", {{"String", "|"}}}, {"behavior", "Isolated"}},
+                   {{"type", "Metaspace"}, {"replacement", "▁"}, {"prepend_scheme", "first"}, {"split", false}}}}});
+            CHECK(seq->split({"foo|bar| baz"}, true) == Pieces{"▁foo", "|", "bar", "|", "▁baz"});
+            CHECK(seq->split({"foo|bar| baz"}, false) == Pieces{"foo", "|", "bar", "|", "▁baz"});
+        }
+        j["prepend_scheme"] = "unknown";
+        CHECK(pre_tokenizer_error(j) == kMetaspace + " prepend_scheme 'unknown' is not supported");
         j = metaspace;
         j["add_prefix_space"] = false;  // Hugging Face's older form; with the default scheme, always, it refuses it
         CHECK(pre_tokenizer_error(j) ==
