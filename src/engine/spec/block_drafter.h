@@ -17,7 +17,9 @@ public:
     BlockDrafter(const Speculation& spec, Session& session);
 
     std::span<const std::string> target_outputs() const override { return block_.target_rows(); }
+    void target_inputs(int64_t start, int64_t n, bool prefill, TensorMap& inputs) override;
     int max_drafts() const override;
+    bool fixed_k() const override { return block_.single_forward(); }
     using Drafter::add;
     void add(const TensorMap& outputs, int64_t keep, const Fed& fed) override;
     void flush() override {}
@@ -29,8 +31,9 @@ private:
     const BlockDrafting& block_;
     Session& session_;
     TensorMap inputs_;
-    TensorMap rows_;    // target_rows() of the token at position at_ - 1
+    TensorMap rows_;    // target_rows() of the token at position at_ - 1 (or sliced canvas rows for single_forward)
     int64_t at_ = -1;   // -1: none held
+    bool last_prefill_ = false;
 };
 
 // The drafts of a block program's outputs (BlockDrafting): "drafts" as they are, or the path through "candidates"

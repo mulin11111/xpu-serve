@@ -27,6 +27,7 @@
 #include "models/qwen3_omni/qwen3_omni.h"
 #include "models/qwen_image/qwen_image.h"
 #include "models/speech_model.h"
+#include "models/zaya/zaya.h"
 #include "util/error.h"
 
 namespace xs {
@@ -77,7 +78,7 @@ const MediaEncoder* Model::encoder(Modality m) const {
 std::vector<std::string> supported_model_types() {
     return {"gemma4",      "gemma4_text",  "gemma4_unified",   "inkling2_loop", "lfm3",      "llama",          "qwen3",
             "qwen3_moe",   "qwen3_5",      "qwen3_5_text",     "qwen3_5_moe", "qwen3_5_moe_text", "qwen3_asr",
-            "qwen3_omni_moe", "qwen4_moe",    "qwen4_moe_text",   "sensenova_loop"};
+            "qwen3_omni_moe", "qwen4_moe",    "qwen4_moe_text",   "sensenova_loop", "zaya"};
 }
 
 std::unique_ptr<Model> load_model(const std::filesystem::path& dir, const LoadOptions& options) {
@@ -107,6 +108,7 @@ std::unique_ptr<Model> load_model(const std::filesystem::path& dir, const LoadOp
     if (type == "inkling2_loop") return inkling2::load(dir, config, options);
     if (type == "qwen3_asr") return qwen3_asr::load(dir, config, options);
     if (type == "qwen3_omni_moe") return qwen3_omni::load(dir, config, options);
+    if (type == "zaya") return zaya::load(dir, config, options);
     if (is_embedding_type(type)) {
         fail("model_type '", type, "' is served as an embedding model, from a sentence-transformers checkpoint ",
              "(modules.json with a Pooling module); '", dir.string(), "' has none");

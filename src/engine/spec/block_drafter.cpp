@@ -21,12 +21,38 @@ int BlockDrafter::max_drafts() const {
     return static_cast<int>(block_.block_drafts());
 }
 
+void BlockDrafter::target_inputs(int64_t start, int64_t n, bool prefill, TensorMap& inputs) {
+    last_prefill_ = prefill;
+    block_.prepare_target(start, n, prefill, inputs);
+}
+
 void BlockDrafter::add(const TensorMap& outputs, int64_t keep, const Fed& step) {
     if (block_.target_rows().empty()) return;
     const int64_t start = step.start;
     const auto fed = static_cast<int64_t>(step.tokens.size());
     XS_CHECK(keep >= 1 && keep <= fed, "spec: ", keep, " rows kept of a step of ", fed);
     rows_.clear();
+    if (block_.single_forward()) {
+        const int64_t accepted = last_prefill_ ? 0 : (keep - 1);
+        const int64_t drafts = block_.block_drafts();
+        for (const std::string& name : block_.target_rows()) {
+            const auto it = outputs.find(name);
+            XS_CHECK(it != outputs.end(), "spec: the target's run gave no '", name, "' for single-forward drafting");
+            const HostTensor& t = it->second;
+            XS_CHECK(t.dtype() == DType::F32 && t.rank() == 2 && t.dim(0) >= drafts + 1,
+                     "spec: single-forward '", name, "' is ", dtype_name(t.dtype()), " ", dims_to_string(t.shape()));
+            const int64_t width = t.dim(1);
+            const int64_t max_row = t.dim(0) - 1;
+            HostTensor picked(DType::F32, {drafts, width});
+            for (int64_t i = 0; i < drafts; ++i) {
+                const int64_t src_row = std::min(accepted + 1 + i, max_row);
+                std::copy_n(t.data<float>() + src_row * width, width, picked.data<float>() + i * width);
+            }
+            rows_[name] = std::move(picked);
+        }
+        at_ = start + keep;
+        return;
+    }
     for (const std::string& name : block_.target_rows()) {
         const auto it = outputs.find(name);
         XS_CHECK(it != outputs.end(), "spec: the target's run gave no '", name, "' for its block drafter");
@@ -49,10 +75,24 @@ void BlockDrafter::truncate(int64_t n) {
 void BlockDrafter::reset() {
     rows_.clear();
     at_ = -1;
+    last_prefill_ = false;
 }
 
 std::vector<int32_t> BlockDrafter::propose(int32_t pending, int k) {
     XS_CHECK(k >= 1 && k <= max_drafts(), "spec: ", k, " drafts of a block of ", max_drafts());
+    if (block_.single_forward()) {
+        XS_CHECK(at_ >= 0 && !rows_.empty(), "spec: single-forward drafter has no canvas rows held");
+        inputs_.clear();
+        block_.prepare_block(pending, at_, inputs_);
+        for (const auto& [name, row] : rows_) inputs_[name] = row.clone();
+        TensorMap out;
+        session_.run(kDraft, inputs_, out);
+        std::vector<int32_t> drafts = block_drafts(out);
+        XS_CHECK(static_cast<int>(drafts.size()) >= k, "spec: single-forward draft head gave ", drafts.size(),
+                 " drafts, ", k, " asked");
+        drafts.resize(static_cast<size_t>(k));
+        return drafts;
+    }
     // The draft program's slots hold what the target's programs appended: the positions before the pending token.
     const int64_t position = session_.num_cached(kDraft);
     inputs_.clear();

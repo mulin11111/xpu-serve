@@ -449,11 +449,23 @@ std::vector<std::vector<int32_t>> Engine::propose_together(std::span<Generation*
 }
 
 std::vector<int32_t> Engine::spec_round(Generation& g, int k) {
+    if (seq().drafter->fixed_k() && k < seq().drafter->max_drafts()) {
+        const int32_t one[] = {g.token};
+        const PositionKey one_key[] = {text_key(g.token)};
+        forward(one, one_key, text_positions(seq(), static_cast<int64_t>(seq().cached.size()), 1), {}, &g);
+        return {target_token(g, 0, g.result.tokens, nullptr)};
+    }
     std::vector<int32_t> fed{g.token};
     double draft_ms = 0.0;
     if (k > 0) {
         const std::vector<int32_t> drafts = propose(g, k, draft_ms);
         fed.insert(fed.end(), drafts.begin(), drafts.end());
+    }
+    if (seq().drafter->fixed_k() && static_cast<int>(fed.size()) != seq().drafter->max_drafts() + 1) {
+        const int32_t one[] = {g.token};
+        const PositionKey one_key[] = {text_key(g.token)};
+        forward(one, one_key, text_positions(seq(), static_cast<int64_t>(seq().cached.size()), 1), {}, &g);
+        return {target_token(g, 0, g.result.tokens, nullptr)};
     }
     std::vector<PositionKey> keys(fed.size());
     std::transform(fed.begin(), fed.end(), keys.begin(), text_key);

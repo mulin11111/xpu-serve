@@ -340,6 +340,7 @@ struct AttentionAttrs {
     bool anchored = false;
     bool reaching = false;
     bool after_cache = false;
+    bool anchor_only = false;  // with after_cache over kL: read only cache[0 .. L - T] (history + anchor row 0)
 };
 
 using Attrs = std::variant<std::monostate, InputAttrs, WeightAttrs, ConstantAttrs, ScaleAttrs, SoftcapAttrs,

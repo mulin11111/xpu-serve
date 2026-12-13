@@ -31,6 +31,8 @@ constexpr std::string_view kThinkOpen = "<think>";
 constexpr std::string_view kThinkClose = "</think>";
 constexpr std::string_view kCallOpen = "<tool_call>";
 constexpr std::string_view kCallClose = "</tool_call>";
+constexpr std::string_view kZayaCallOpen = "<zyphra_tool_call>";
+constexpr std::string_view kZayaCallClose = "</zyphra_tool_call>";
 constexpr std::string_view kFunctionOpen = "<function=";
 constexpr std::string_view kFunctionClose = "</function>";
 constexpr std::string_view kParameterOpen = "<parameter=";
@@ -64,15 +66,24 @@ constexpr Marker kReasoningMarkers[] = {
 };
 constexpr Marker kToolCallMarkers[] = {{kCallClose, Action::close_call}};
 constexpr Marker kBareFunctionMarkers[] = {{kFunctionClose, Action::close_call}};
+constexpr Marker kZayaContentMarkers[] = {
+    {kThinkOpen, Action::open_reasoning}, {kZayaCallOpen, Action::open_call}, {kFunctionOpen, Action::open_bare_function},
+    {kThinkClose, Action::drop},          {kZayaCallClose, Action::drop},
+};
+constexpr Marker kZayaReasoningMarkers[] = {
+    {kThinkClose, Action::close_reasoning},
+    {kZayaCallOpen, Action::open_call},
+};
+constexpr Marker kZayaToolCallMarkers[] = {{kZayaCallClose, Action::close_call}};
 
-std::span<const Marker> markers_for(Mode mode) {
+std::span<const Marker> markers_for(Mode mode, bool zaya) {
     switch (mode) {
         case Mode::content:
-            return kContentMarkers;
+            return zaya ? std::span<const Marker>(kZayaContentMarkers) : std::span<const Marker>(kContentMarkers);
         case Mode::reasoning:
-            return kReasoningMarkers;
+            return zaya ? std::span<const Marker>(kZayaReasoningMarkers) : std::span<const Marker>(kReasoningMarkers);
         case Mode::tool_call:
-            return kToolCallMarkers;
+            return zaya ? std::span<const Marker>(kZayaToolCallMarkers) : std::span<const Marker>(kToolCallMarkers);
         case Mode::bare_function:
             return kBareFunctionMarkers;
     }
@@ -169,8 +180,8 @@ std::optional<std::pair<std::string, std::string>> parse_json_call(std::string_v
                      arguments.dump(-1, ' ', false, ordered_json::error_handler_t::replace)};
 }
 
-// How a <tool_call> body is written.
-enum class CallFormat { xml, json };
+// How a tool call body is written.
+enum class CallFormat { xml, json, zaya_xml };
 
 // Which leading characters of the next text to drop.
 enum class Lead { keep, newlines, whitespace };
@@ -193,8 +204,8 @@ public:
         drain(delta, /*at_end=*/true);
         // A call cut short is kept only when its function is complete and just </tool_call> is missing: a call whose
         // last argument may be truncated must not run. Otherwise its text is content.
-        const bool whole = format_ == CallFormat::xml ? call_body_.find(kFunctionClose) != std::string::npos
-                                                      : parse_json_call(call_body_).has_value();
+        const bool whole = format_ != CallFormat::json ? call_body_.find(kFunctionClose) != std::string::npos
+                                                       : parse_json_call(call_body_).has_value();
         if (mode_ == Mode::tool_call && whole) {
             complete_call(delta);
         } else if (mode_ == Mode::tool_call || mode_ == Mode::bare_function) {
@@ -237,7 +248,7 @@ private:
 
     void drain(ParsedDelta& delta, bool at_end) {
         for (;;) {
-            std::span<const Marker> markers = markers_for(mode_);
+            std::span<const Marker> markers = markers_for(mode_, format_ == CallFormat::zaya_xml);
             if (format_ == CallFormat::json && mode_ == Mode::content) markers = kJsonContentMarkers;
             const MarkerHit hit = find_marker(pending_, markers, at_end);
             const size_t text_end = hit.pos == std::string::npos ? pending_.size() : hit.pos;
@@ -305,18 +316,25 @@ private:
         }
     }
 
-    std::string call_opener() const { return std::string(mode_ == Mode::bare_function ? kFunctionOpen : kCallOpen); }
+    std::string call_opener() const {
+        if (mode_ == Mode::bare_function) return std::string(kFunctionOpen);
+        return std::string(format_ == CallFormat::zaya_xml ? kZayaCallOpen : kCallOpen);
+    }
+
+    std::string call_closer() const {
+        if (mode_ == Mode::bare_function) return std::string(kFunctionClose);
+        return std::string(format_ == CallFormat::zaya_xml ? kZayaCallClose : kCallClose);
+    }
 
     // A body that is not one well-formed function is surfaced as content, markers included, rather than lost.
     void complete_call(ParsedDelta& delta) {
         const std::string body = mode_ == Mode::bare_function ? call_opener() + call_body_ : call_body_;
-        if (auto function = format_ == CallFormat::xml ? parse_function(body) : parse_json_call(body)) {
+        if (auto function = format_ != CallFormat::json ? parse_function(body) : parse_json_call(body)) {
             delta.tool_calls.push_back(ToolCall{id_prefix_ + std::to_string(calls_made_++), std::move(function->first),
                                                 std::move(function->second)});
             lead_ = Lead::whitespace;
         } else {
-            delta.content +=
-                call_opener() + call_body_ + std::string(mode_ == Mode::bare_function ? kFunctionClose : kCallClose);
+            delta.content += call_opener() + call_body_ + call_closer();
             lead_ = Lead::keep;
         }
         call_body_.clear();
@@ -341,6 +359,10 @@ std::unique_ptr<OutputParser> make_qwen3_parser(std::string_view prompt_tail) {
 
 std::unique_ptr<OutputParser> make_qwen3_5_parser(std::string_view prompt_tail) {
     return std::make_unique<QwenParser>(prompt_tail, CallFormat::xml);
+}
+
+std::unique_ptr<OutputParser> make_zaya_parser(std::string_view prompt_tail) {
+    return std::make_unique<QwenParser>(prompt_tail, CallFormat::zaya_xml);
 }
 
 }  // namespace xs::chat

@@ -121,6 +121,7 @@ Each model's recipe has its commands and numbers.
 | Llama 3.1 / 3.2 / 3.3 | language | `meta-llama/Llama-3.1-8B-Instruct`, `Llama-3.2-1B-Instruct`, ... (gated; `unsloth/` copies are not) | original, q8 / q4 pack | [recipe](model_recipes.md#llama-3-31-32-33) |
 | Inkling-2-Mini | language, MoE | `thinkingmachines/Inkling-2-Mini`, `unsloth/Inkling-2-Mini-GGUF` | q8 / q4 pack, GGUF | [recipe](model_recipes.md#inkling-2-mini), [GGUF](model_recipes.md#inkling-2-mini-gguf) |
 | Inkling-2-Mini Uncensored | language, MoE | `AtomicChat/Inkling-2-Mini-Uncensored-GGUF` | GGUF Q4_K, IQ3_S, IQ2_M | [GGUF](model_recipes.md#inkling-2-mini-uncensored-gguf) |
+| ZAYA1.5-8B-Diffusion | language, MoE, diffusion | `Zyphra/ZAYA1.5-8B-Diffusion` | original, q4 pack | `--spec single_forward` |
 | Clef-Flash | decision | `Cloudflare/clef-flash` | original, q8 / q4 pack, GGUF | [recipe](model_recipes.md#clef-flash) |
 | Clef | decision | `ggml-org/Clef-GGUF` (of `Cloudflare/clef`) | GGUF Q4_K_M | [recipe](model_recipes.md#clef) |
 | pplx-decider-flash-v1.2 | decision | `perplexity-ai/pplx-decider-flash-v1.2` | original, q8 / q4 pack | [recipe](model_recipes.md#pplx-decider-flash-v12) |
@@ -321,6 +322,7 @@ output stays the model's own and sampling keeps its distribution (rejection samp
 | `dflash` | a DFlash or DFlash 2 block drafter | `--drafter <z-lab/Qwen3.8-27B-DFlash2>`, `--drafter <ornith-ai/Ornith-1.5-35B-A3B-DFlash>` |
 | `dspine` | a DSpine block drafter | `--drafter <tencent/Qwen3.8-27B-DSpine-b16>` |
 | `dspark` | Inkling 2's DSpark block drafter | inside the checkpoint and its packs; `dspark-*.gguf` of its GGUF repository |
+| `single_forward` (`diffusion`) | ZAYA1.5's single-forward self-speculative diffusion mask canvas + rank-256 Markov draft head | inside the checkpoint (`draft-heads.safetensors`) and its packs |
 | `ngram` | prompt lookup: the tokens that followed the first earlier occurrence of the text's last tokens | the text itself, any language model (`--ngram-min`, `--ngram-max`: 5 by default) |
 
 ```bash

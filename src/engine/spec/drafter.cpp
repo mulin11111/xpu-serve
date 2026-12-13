@@ -14,7 +14,7 @@ std::unique_ptr<Drafter> make_drafter(const Speculation& spec, Session& session,
 }
 
 int64_t draft_step_tokens(const Speculation& spec, int64_t prefill_chunk) {
-    if (const BlockDrafting* block = spec.block()) return block->block_drafts() + 1;
+    if (const BlockDrafting* block = spec.block()) return block->single_forward() ? 0 : block->block_drafts() + 1;
     const ChainDrafting* chain = spec.chain();
     XS_CHECK(chain != nullptr, "spec: drafter ", spec.drafter_name(), " must draft by chain or by block");
     return chain->drafter_keeps_state() ? prefill_chunk : 1;

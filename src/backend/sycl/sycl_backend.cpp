@@ -2064,8 +2064,6 @@ private:
             switch (n.kind) {
                 case OpKind::Input:
                 case OpKind::Constant:
-                    dtype_[i][0] = device_type(i, n.outputs[0].dtype);
-                    break;
                 case OpKind::Weight:
                     dtype_[i][0] = device_type(i, n.outputs[0].dtype);
                     if (dtype_[i][0] == DType::F32 && precision_ == DType::F16 && f16_readers_only(i, consumers)) {
@@ -5637,9 +5635,10 @@ private:
                 const Dims& qs = in_shape(0);
                 const Dims& ks = in_shape(1);
                 if (a.after_cache) {
+                    int64_t cache = ks[0] == kL ? step.kv_len - kv_base(n.inputs[1]) : ks[0];
+                    if (a.anchor_only) cache -= step.tokens - 1;
                     attention_after_cache(i, in_f32(0), in_ptr(1), in_ptr(2), in_f32(3), in_f32(4),
-                                          n.inputs.size() == 6 ? in_f32(5) : nullptr, qs,
-                                          ks[0] == kL ? step.kv_len - kv_base(n.inputs[1]) : ks[0], out);
+                                          n.inputs.size() == 6 ? in_f32(5) : nullptr, qs, cache, out);
                     return;
                 }
                 sycl_be::AttentionShape s = attention_shape(
@@ -6426,6 +6425,8 @@ private:
                                const float* v_step, const float* cache_bias, const Dims& qs, int64_t cache, float* out) {
         const Node& n = graph_.nodes()[i];
         const DType kv = dt(n.inputs[1]);
+        XS_CHECK(kv == DType::F16 || kv == DType::F32, where(i),
+                 ": after_cache attention requires float KV cache (use --kv-dtype f16 or f32)");
         const Dims& ks = graph_.type(n.inputs[1]).shape;
         const int64_t tokens = qs[0], row = ks[1] * ks[2], total = cache + tokens;
         const size_t elem = dtype_size(kv);

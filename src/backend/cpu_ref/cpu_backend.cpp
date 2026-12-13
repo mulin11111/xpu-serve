@@ -638,15 +638,24 @@ class CpuProgram {
                     return {out.reshaped(qs)};
                 }
                 if (a.after_cache) {  // the cache's keys, then the step's: one attention over both
-                    const HostTensor k = cpu_ref::concat({f32(1), f32(3)}, 0);
-                    const HostTensor v = cpu_ref::concat({f32(2), f32(4)}, 0);
+                    HostTensor k_cache = f32(1), v_cache = f32(2);
+                    if (a.anchor_only) {
+                        const int64_t keep = k_cache.dim(0) - step.tokens + 1;
+                        XS_CHECK(keep >= 1 && keep <= k_cache.dim(0), "after_cache anchor_only: invalid keep ", keep,
+                                 " for cache len ", k_cache.dim(0), " and step tokens ", step.tokens);
+                        k_cache = cpu_ref::slice(k_cache, 0, 0, keep);
+                        v_cache = cpu_ref::slice(v_cache, 0, 0, keep);
+                    }
+                    const HostTensor k = cpu_ref::concat({k_cache, f32(3)}, 0);
+                    const HostTensor v = cpu_ref::concat({v_cache, f32(4)}, 0);
                     graph::AttentionAttrs plain = a;
                     plain.after_cache = false;
+                    plain.anchor_only = false;
                     if (n.inputs.size() == 5) return {cpu_ref::attention(*pool_, f32(0), k, v, plain)};
                     HostTensor bias(DType::F32, {k.dim(0)});
                     const HostTensor cache_bias = f32(5);
                     std::fill(bias.data<float>(), bias.data<float>() + bias.numel(), 0.0f);
-                    std::copy_n(cache_bias.data<float>(), cache_bias.numel(), bias.data<float>());
+                    std::copy_n(cache_bias.data<float>(), std::min(cache_bias.numel(), k_cache.dim(0)), bias.data<float>());
                     return {cpu_ref::attention(*pool_, f32(0), k, v, plain, &bias)};
                 }
                 if (a.grouped) return {cpu_ref::attention(*pool_, f32(0), f32(1), f32(2), a, nullptr, &in(3))};

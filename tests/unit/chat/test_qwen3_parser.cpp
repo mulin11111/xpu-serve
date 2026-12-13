@@ -549,3 +549,30 @@ TEST_SUITE("chat qwen3 parser") {
         CHECK(c.content == "Use <function=f></function> like this.");
     }
 }
+
+TEST_SUITE("zaya output parser") {
+    const std::string kHybridPrompt = "<|im_start|>user\nHi<|im_end|>\n<|im_start|>assistant\n<think>";
+
+    TEST_CASE("hybrid thinking and <zyphra_tool_call> XML parse across arbitrary splits") {
+        const std::string reply =
+            "\nCheck weather first.\n</think>\n\n"
+            "Let me look that up.\n\n"
+            "<zyphra_tool_call>\n<function=get_weather>\n"
+            "<parameter=city>\nTokyo\n</parameter>\n"
+            "<parameter=days>\n3\n</parameter>\n"
+            "</function>\n</zyphra_tool_call>";
+        const Collected c = parse_every_way(reply, kHybridPrompt, "zaya");
+        CHECK(c.reasoning == "Check weather first.");
+        CHECK(c.content == "Let me look that up.");
+        REQUIRE(c.calls.size() == 1);
+        CHECK(c.calls[0].first == "get_weather");
+        CHECK(c.calls[0].second == ordered_json{{"city", "Tokyo"}, {"days", 3}});
+    }
+
+    TEST_CASE("hybrid prompt closing think immediately emits empty reasoning") {
+        const Collected c = parse_every_way("</think>\n\n42", kHybridPrompt, "zaya");
+        CHECK(c.reasoning.empty());
+        CHECK(c.content == "42");
+        CHECK(c.calls.empty());
+    }
+}

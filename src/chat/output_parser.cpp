@@ -24,6 +24,7 @@ public:
 std::unique_ptr<OutputParser> make_gemma4_parser(std::string_view prompt_tail);
 std::unique_ptr<OutputParser> make_qwen3_parser(std::string_view prompt_tail);
 std::unique_ptr<OutputParser> make_qwen3_5_parser(std::string_view prompt_tail);
+std::unique_ptr<OutputParser> make_zaya_parser(std::string_view prompt_tail);
 std::unique_ptr<OutputParser> make_inkling2_parser(std::string_view prompt_tail);
 std::unique_ptr<OutputParser> make_llama3_parser(bool tools);
 
@@ -33,10 +34,11 @@ std::unique_ptr<OutputParser> make_output_parser(std::string_view dialect, std::
     if (dialect == "gemma4") return make_gemma4_parser(prompt_tail);
     if (dialect == "qwen3") return make_qwen3_parser(prompt_tail);
     if (dialect == "qwen3_5") return make_qwen3_5_parser(prompt_tail);
+    if (dialect == "zaya") return make_zaya_parser(prompt_tail);
     if (dialect == "qwen4") return make_qwen4_parser(prompt_tail, tools ? tool_defs : nlohmann::ordered_json());
     if (dialect == "inkling2") return make_inkling2_parser(prompt_tail);
     if (dialect == "llama3") return make_llama3_parser(tools);
-    fail("unknown output dialect '", dialect, "' (known: gemma4, inkling2, llama3, plain, qwen3, qwen3_5, qwen4)");
+    fail("unknown output dialect '", dialect, "' (known: gemma4, inkling2, llama3, plain, qwen3, qwen3_5, qwen4, zaya)");
 }
 
 DirectAnswer direct_answer(std::string_view dialect) {

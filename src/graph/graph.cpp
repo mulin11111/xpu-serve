@@ -850,9 +850,12 @@ Value Graph::slice(Value x, int axis, int64_t begin, int64_t end) {
     const int64_t dim = xt.shape[static_cast<size_t>(axis)];
     int64_t size = 0;
     if (is_symbol(dim)) {
-        XS_CHECK(begin < 0 && end == kSliceEnd, "slice of symbolic axis ", dim_to_string(dim),
-                 " supports only the last n elements (begin < 0, end = kSliceEnd) at ", where(x));
-        size = -begin;
+        const bool last_n = begin < 0 && end == kSliceEnd;
+        const bool first_n = dim == kT && begin == 0 && end > 0 && end != kSliceEnd;
+        XS_CHECK(last_n || first_n, "slice of symbolic axis ", dim_to_string(dim),
+                 " supports only the last n (begin < 0, end = kSliceEnd) or first n (begin = 0, end > 0 on T) at ",
+                 where(x));
+        size = last_n ? -begin : end;
     } else {
         const int64_t b = begin < 0 ? begin + dim : begin;
         const int64_t e = end == kSliceEnd ? dim : (end < 0 ? end + dim : end);
@@ -940,10 +943,12 @@ int Graph::add_kv_slot(int64_t num_kv_heads, int64_t head_dim, int64_t sliding_w
 std::pair<Value, Value> Graph::kv_cache(int slot, Value k, Value v) {
     XS_CHECK(slot >= 0 && static_cast<size_t>(slot) < kv_slots_.size(), "unknown kv slot ", slot);
     const KvSlot& s = kv_slots_[static_cast<size_t>(slot)];
-    const Dims expected{kT, s.num_kv_heads, s.head_dim};
-    XS_CHECK(type(k).shape == expected && type(v).shape == expected, "kv_cache slot ", slot, " (", s.label,
-             ") expects k, v ", shape_to_string(expected), ", got ", shape_to_string(type(k).shape), " and ",
-             shape_to_string(type(v).shape));
+    const Dims& ks = type(k).shape;
+    const Dims& vs = type(v).shape;
+    const bool valid_t = ks.size() == 3 && (ks[0] == kT || ks[0] > 0) && ks[1] == s.num_kv_heads &&
+                         ks[2] == s.head_dim && vs == ks;
+    XS_CHECK(valid_t, "kv_cache slot ", slot, " (", s.label, ") expects k, v [T, ", s.num_kv_heads, ", ", s.head_dim,
+             "], got ", shape_to_string(ks), " and ", shape_to_string(vs));
     const TensorType all{DType::F32, {kL, s.num_kv_heads, s.head_dim}};
     const Value out = add_node(OpKind::KvCache, {k, v}, KvCacheAttrs{slot}, {all, all}, "kv_cache");
     return {Value{out.node, 0}, Value{out.node, 1}};
@@ -1020,8 +1025,8 @@ Value Graph::attention(Value q, Value k_all, Value v_all, const AttentionAttrs& 
     const Dims& qs = type(q).shape;
     const Dims& ks = type(k_all).shape;
     const Dims& vs = type(v_all).shape;
-    XS_CHECK(qs.size() == 3 && (qs[0] == kT || (!attrs.causal && qs[0] > 0)),
-             "attention q must be [T, heads, head_dim] (a static T only when not causal), got ", shape_to_string(qs));
+    XS_CHECK(qs.size() == 3 && (qs[0] == kT || qs[0] > 0),
+             "attention q must be [T, heads, head_dim], got ", shape_to_string(qs));
     if (attrs.causal) {
         XS_CHECK(ks.size() == 3 && ks[0] == kL && ks == vs,
                  "causal attention k/v must be [L, kv_heads, head_dim] and equal, got ", shape_to_string(ks), " and ",
@@ -1104,8 +1109,11 @@ Value Graph::attention_after_cache(Value q, Value k, Value v, Value k_step, Valu
     XS_CHECK(attrs.after_cache && attrs.sliding_window == 0 && attrs.block == 0 && !attrs.grouped && !attrs.reaching &&
                  attrs.rel_extent == 0 && !attrs.anchored && attrs.softcap == 0.0f,
              "attention after a cache has no window, block, groups, reach, relative bias or softcap");
+    XS_CHECK(!attrs.anchor_only || (attrs.after_cache && type(k).shape[0] == kL),
+             "attention anchor_only requires after_cache over a kL cache");
     AttentionAttrs plain = attrs;
     plain.after_cache = false;
+    plain.anchor_only = false;
     plain.causal = false;  // checked as the cache's keys alone; with `causal` the step's own are causal
     const Value out = attention(q, k, v, plain);
     const Dims& qs = type(q).shape;
@@ -1153,11 +1161,12 @@ int Graph::add_conv_slot(int64_t channels, int64_t kernel, std::string label) {
 Value Graph::causal_conv(int slot, Value x, Value w) {
     XS_CHECK(slot >= 0 && static_cast<size_t>(slot) < conv_slots_.size(), "unknown conv slot ", slot);
     const ConvSlot& s = conv_slots_[static_cast<size_t>(slot)];
-    XS_CHECK(type(x).shape == (Dims{kT, s.channels}), "causal_conv slot ", slot, " (", s.label, ") expects x [T, ",
-             s.channels, "], got ", shape_to_string(type(x).shape));
+    const Dims& xs = type(x).shape;
+    XS_CHECK(xs.size() == 2 && (xs[0] == kT || xs[0] > 0) && xs[1] == s.channels, "causal_conv slot ", slot, " (",
+             s.label, ") expects x [T, ", s.channels, "], got ", shape_to_string(xs));
     XS_CHECK(type(w).shape == (Dims{s.channels, s.kernel}), "causal_conv slot ", slot, " expects w [", s.channels, ", ",
              s.kernel, "], got ", shape_to_string(type(w).shape));
-    return add_node(OpKind::CausalConv, {x, w}, StateAttrs{slot, 0.0f}, {TensorType{DType::F32, {kT, s.channels}}},
+    return add_node(OpKind::CausalConv, {x, w}, StateAttrs{slot, 0.0f}, {TensorType{DType::F32, {xs[0], s.channels}}},
                     "causal_conv");
 }
 
@@ -1423,6 +1432,7 @@ std::string attrs_to_string(const Attrs& a) {
                 if (v.rel_extent > 0) os << " rel_extent=" << v.rel_extent;
                 if (v.anchored) os << " anchored";
                 if (v.after_cache) os << " after_cache";
+                if (v.anchor_only) os << " anchor_only";
             } else if constexpr (std::is_same_v<T, L2ClipAttrs>) {
                 os << "threshold=" << v.threshold << " eps=" << v.eps;
             }

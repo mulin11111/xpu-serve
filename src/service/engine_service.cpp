@@ -92,7 +92,9 @@ std::unique_ptr<EngineService> EngineService::create(const std::filesystem::path
     const bool lookup = speculate && options.engine.ngram.has_value();
     const bool own_count = options.engine.spec_k == kDraftersCount;
     int spec_k = options.engine.spec_k;
-    const bool block_drafter = options.spec == "dflash" || options.spec == "dspine";
+    const bool block_drafter =
+        options.spec == "dflash" || options.spec == "dspine" || options.spec == "diffusion" ||
+        options.spec == "single_forward";
     if (own_count) {
         spec_k = lookup                     ? kLookupDrafts
                  : options.spec == "dspark" ? kDsparkDrafts
@@ -167,7 +169,10 @@ std::unique_ptr<EngineService> EngineService::create(const std::filesystem::path
         // --spec names a kind of drafter: the checkpoints must hold one of it
         const std::string_view name = spec->drafter_name();
         const bool kind = options.spec.empty() || (options.spec == "mtp" && (name == "mtp" || name == "assistant")) ||
-                          (options.spec == "dflash" && (name == "dflash" || name == "dflash2")) || options.spec == name;
+                          (options.spec == "dflash" && (name == "dflash" || name == "dflash2")) ||
+                          ((options.spec == "diffusion" || options.spec == "single_forward") &&
+                           (name == "single_forward" || name == "diffusion")) ||
+                          options.spec == name;
         if (!kind) fail("--spec ", options.spec, " was asked for, but the drafter of ", info.id, " is ", name);
         const int block = spec->block() != nullptr ? static_cast<int>(spec->block()->block_drafts()) : 0;
         if (block > 0 && engine_options.spec_k > block) {

@@ -139,8 +139,11 @@ public:
     virtual void prepare_block(int32_t token, int64_t position, TensorMap& inputs) const = 0;
     // Outputs of the target's prefill and verify programs that the draft graph takes as inputs of the same names,
     // [1, width] each: the row of the last token the target kept. A verify gives a row per token; a prefill may give
-    // its last token's alone.
+    // its last token's alone. When single_forward() is true, the target instead outputs a mask canvas [block_size,
+    // width] and the drafter slices block_drafts() rows starting at accepted + 1 (0 after prefill) for the draft head.
     virtual std::span<const std::string> target_rows() const { return {}; }
+    virtual void prepare_target(int64_t /*start*/, int64_t /*n*/, bool /*prefill*/, TensorMap& /*inputs*/) const {}
+    virtual bool single_forward() const { return false; }
 };
 
 // Speculative decoding with a model's drafter (an MTP head in the checkpoint, an assistant or a block drafter beside

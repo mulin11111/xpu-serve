@@ -44,6 +44,8 @@ public:
     virtual void target_inputs(int64_t /*start*/, int64_t /*n*/, bool /*prefill*/, TensorMap& /*inputs*/) {}
     // The most drafts a round can ask for.
     virtual int max_drafts() const = 0;
+    // True when the verify program is sized for a fixed full round of max_drafts() + 1 tokens (single-forward).
+    virtual bool fixed_k() const { return false; }
     // The target ran `fed` and its first `keep` rows count (a verify keeps the accepted ones); `outputs` holds
     // target_outputs() of that run.
     virtual void add(const TensorMap& outputs, int64_t keep, const Fed& fed) = 0;

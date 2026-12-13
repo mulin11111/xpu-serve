@@ -131,6 +131,7 @@ void add_engine_options(Args& a) {
         .value("spec",
                "speculative decoding: off | mtp (the model's MTP head, or a Gemma 4 assistant with --drafter) | "
                "dflash | dspine (a block drafter checkpoint with --drafter) | dspark (Inkling 2's own drafter) | "
+               "diffusion | single_forward (ZAYA's single-forward self-speculative diffusion) | "
                "ngram (prompt lookup: drafts copied from where the last tokens occurred before; any model)",
                "off")
         .value("spec-k",
@@ -248,12 +249,13 @@ ServiceOptions service_options(const Args& a) {
     o.engine.sequences = a.get_int("sequences");
     if (o.engine.sequences < 1) fail("--sequences must be at least 1, got ", o.engine.sequences);
     const std::string& spec = a.get("spec");
-    if (spec == "mtp" || spec == "dflash" || spec == "dspine" || spec == "dspark" || spec == "ngram") {
+    if (spec == "mtp" || spec == "dflash" || spec == "dspine" || spec == "dspark" || spec == "diffusion" ||
+        spec == "single_forward" || spec == "ngram") {
         o.spec = spec;
         o.engine.spec_k = a.get("spec-k").empty() ? kDraftersCount : a.get_int("spec-k");
         if (o.engine.spec_k != kDraftersCount && o.engine.spec_k < 1) fail("--spec-k must be at least 1, got ", o.engine.spec_k);
     } else if (spec != "off") {
-        fail("--spec must be off, mtp, dflash, dspine, dspark or ngram, got '", spec, "'");
+        fail("--spec must be off, mtp, dflash, dspine, dspark, diffusion, single_forward or ngram, got '", spec, "'");
     }
     o.engine.adaptive_k = a.has("spec-adaptive");
     if (o.engine.adaptive_k && spec == "off") fail("--spec-adaptive chooses the drafts of --spec rounds: give --spec");
