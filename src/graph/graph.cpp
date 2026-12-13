@@ -78,6 +78,7 @@ std::string_view op_name(OpKind kind) {
         case OpKind::Sample: return "Sample";
         case OpKind::Candidates: return "Candidates";
         case OpKind::BiLstm: return "BiLstm";
+        case OpKind::GroupNorm: return "GroupNorm";
         case OpKind::SparseAttention: return "SparseAttention";
         case OpKind::GatedStreamRead: return "GatedStreamRead";
         case OpKind::GatedStreamWrite: return "GatedStreamWrite";
@@ -705,6 +706,22 @@ Value Graph::layer_norm(Value x, Value weight, Value bias, float eps) {
     return add_node(OpKind::LayerNorm, {x, weight, bias}, NormAttrs{eps}, {TensorType{DType::F32, xs}}, "layer_norm");
 }
 
+Value Graph::group_norm(Value x, Value weight, Value bias, int num_groups, float eps) {
+    const Dims& xs = type(x).shape;
+    XS_CHECK(xs.size() == 4 && xs[1] > 0 && num_groups >= 1 && xs[1] % num_groups == 0,
+             "group_norm expects [N, C, H, W] with num_groups dividing C, got ", shape_to_string(xs), " and groups=",
+             num_groups, " at ", where(x));
+    for (const Value p : {weight, bias}) {
+        const Dims& ps = type(p).shape;
+        XS_CHECK(ps.size() == 1 && ps[0] == xs[1], "group_norm parameter ", shape_to_string(ps),
+                 " does not match channels of ", shape_to_string(xs), " (", where(p), ")");
+    }
+    NormAttrs attrs;
+    attrs.eps = eps;
+    attrs.groups = num_groups;
+    return add_node(OpKind::GroupNorm, {x, weight, bias}, attrs, {TensorType{DType::F32, xs}}, "group_norm");
+}
+
 Value Graph::concat(const std::vector<Value>& parts, int axis) {
     XS_CHECK(parts.size() >= 2, "concat needs at least two parts");
     const TensorType& first = type(parts[0]);
@@ -1267,12 +1284,10 @@ void Graph::validate() const {
     std::vector<int> appended(kv_slots_.size(), 0);
     std::vector<int> convs(conv_slots_.size(), 0);
     std::vector<int> recurrents(recurrent_slots_.size(), 0);
-    int reads = 0;
     for (const Node& n : nodes_) {
         if (n.kind == OpKind::KvCache || n.kind == OpKind::KvRead) {
             ++appended[static_cast<size_t>(std::get<KvCacheAttrs>(n.attrs).slot)];
         }
-        reads += n.kind == OpKind::KvRead ? 1 : 0;
         if (n.kind == OpKind::CausalConv || n.kind == OpKind::DynamicConv) {
             ++convs[static_cast<size_t>(std::get<StateAttrs>(n.attrs).slot)];
         }
@@ -1296,9 +1311,6 @@ void Graph::validate() const {
         XS_CHECK(appended[s] == 1, "kv slot ", s, " (", kv_slots_[s].label, ") is used ", appended[s],
                  " times; expected exactly once per graph");
     }
-    XS_CHECK(reads == 0 || static_cast<size_t>(reads) == kv_slots_.size(),
-             "a graph either appends to its kv slots or only reads them (kL is one or the other); ", reads, " of ",
-             kv_slots_.size(), " are read");
     for (size_t s = 0; s < convs.size(); ++s) {
         XS_CHECK(convs[s] == 1, "conv slot ", s, " (", conv_slots_[s].label, ") is used ", convs[s], " times");
     }
@@ -1359,6 +1371,7 @@ void Graph::validate_segments() const {
             case OpKind::PrevRow:
             case OpKind::KvRead:
             case OpKind::BiLstm:
+            case OpKind::GroupNorm:
                 refuse(i, "has no ", op_name(n.kind), ": it reads across the step's rows");
                 break;
             case OpKind::Slice:

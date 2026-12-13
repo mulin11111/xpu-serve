@@ -64,6 +64,8 @@ APIs look; the numbers live here.
   - [Julia-1](#julia-1)
   - [Decision models: latency by prompt length, and what a pack changes](#decision-models-latency-by-prompt-length-and-what-a-pack-changes)
 - [Speech recognition](#speech-recognition)
+  - [Cohere Transcribe 2.0](#cohere-transcribe-20)
+  - [Cohere Transcribe 2.0 Nano](#cohere-transcribe-20-nano)
   - [Qwen3-ASR-1.7B](#qwen3-asr-17b)
   - [Qwen3-ASR-0.6B](#qwen3-asr-06b)
 - [Omni models](#omni-models)
@@ -2549,10 +2551,96 @@ changes four fewer answers of the 300: better, not q8
 ## Speech recognition
 
 A speech recognition model is served behind OpenAI's transcription API ([README](README.md#transcriptions)), its
-realtime API ([README](README.md#realtime-transcription)) and as `input_audio` parts in chat. WAV, MP3 and FLAC at any
-sample rate. Audio longer than a piece is cut at quiet points and transcribed piece by piece: the model's own limit
-(20 minutes for Qwen3-ASR), or less where the server's `--ctx` holds less (at the default 8,192 tokens, about 5
-minutes of Qwen3-ASR's audio with room for its longest reply).
+realtime API ([README](README.md#realtime-transcription)), and (for Qwen3-ASR) as `input_audio` parts in chat. WAV, MP3
+and FLAC at any sample rate. Audio longer than a piece is cut at quiet points and transcribed piece by piece: 30–35 s
+energy-split chunks for Cohere Transcribe 2.0, or up to 20 minutes for Qwen3-ASR (capped by `--ctx`). Cohere
+Transcribe 2.0 and 2.0 Nano also run a built-in 2-stage forced-alignment head (CTC + dilated Conv1d word-boundary head)
+for 10 ms word/segment timestamps (`verbose_json`, `srt`, `vtt`, `timestamp_granularities[]`) and `transcript_mode`
+(`verbatim` or `clean`).
+
+### Cohere Transcribe 2.0
+
+`CohereLabs/cohere-transcribe-2.0` (`cohere_asr_v2`, Apache-2.0, 2.15B parameters): a 48-layer Macaron FastConformer
+encoder (`D=1280`, 8 heads, `hd=160`, QK-RMSNorm + RoPE, SwiGLU with `0.5×` residual scale, GLU + depthwise conv
+`k=9` with folded BatchNorm, 8× Conv2d subsampling over 128 Slaney log-mel bins), an 8-layer Transformer decoder
+(`D=1024`, GQA `8/4` self-attention, pre-cached MHA `8/8` cross-attention, SwiGLU, tied 16,384 vocab), and a built-in
+2-stage alignment head (CTC at encoder layer 8 + 4-block dilated Conv1d + `GroupNorm(1)` word-boundary refiner at layer
+24). Supports 14 languages (`ar, de, el, en, es, fr, it, ja, ko, nl, pl, pt, vi, zh`) plus automatic language detection
+when `language` is omitted, and `transcript_mode` (`verbatim` keeps disfluencies, `clean` removes them).
+
+Serve (OpenAI `/v1/audio/transcriptions` + `/v1/realtime` WebSocket):
+
+```bash
+xpu-serve serve -hf CohereLabs/cohere-transcribe-2.0 --device GPU
+
+# Standard JSON transcript (auto-detect language, or pass -F language=en)
+curl -s http://127.0.0.1:8080/v1/audio/transcriptions \
+  -F file=@speech.wav -F language=en
+
+# Word + segment timestamps (10 ms precision via built-in 2-stage alignment head)
+curl -s http://127.0.0.1:8080/v1/audio/transcriptions \
+  -F file=@speech.wav -F language=en \
+  -F response_format=verbose_json \
+  -F "timestamp_granularities[]=word" \
+  -F "timestamp_granularities[]=segment"
+
+# Subtitles (SRT or WebVTT) and clean transcript mode
+curl -s http://127.0.0.1:8080/v1/audio/transcriptions \
+  -F file=@speech.wav -F language=en -F transcript_mode=clean -F response_format=srt
+
+# Server-Sent Events streaming (transcript.text.delta / transcript.text.done)
+curl -sN http://127.0.0.1:8080/v1/audio/transcriptions \
+  -F file=@speech.wav -F language=en -F stream=true
+```
+
+One-shot CLI & benchmark:
+
+```bash
+xpu-serve run   -hf CohereLabs/cohere-transcribe-2.0 --device GPU --audio speech.wav --language en --format verbose_json
+xpu-serve run   -hf CohereLabs/cohere-transcribe-2.0 --device GPU --audio speech.wav --language en --mode clean --format srt
+xpu-serve bench -hf CohereLabs/cohere-transcribe-2.0 --device GPU --audio speech.wav --language en --timestamps --warmup 2 --runs 5
+```
+
+Measured on an Intel Arc Pro B60 (`xpu-serve bench`, p50 of 5 runs after 2 warmup; Kokoro-82M English speech, 8.43 s
+single-chunk and 49.40 s multi-chunk energy-split):
+
+| Setting | Clip | Total | RTF | Speed | Encode | Decode | Align (2-stage) | Weight VRAM |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| `f16` (default) | 8.43 s (35 tok) | **91.8 ms** | **0.0109** | **91.8× real time** | 47.5 ms | 42.5 ms (`800 tok/s`) | — | 4.10 GiB |
+| `f16` + word timestamps | 8.43 s (35 tok) | **109.2 ms** | **0.0130** | **77.1× real time** | 55.0 ms | 42.8 ms (`794 tok/s`) | 9.6 ms | 4.10 GiB |
+| `f16` + word timestamps | 49.40 s (171 tok, 2 chunks) | **496.8 ms** | **0.0101** | **99.4× real time** | 229.3 ms | 220.5 ms (`771 tok/s`) | 43.6 ms | 4.10 GiB |
+| `f32` + word timestamps | 8.43 s (35 tok) | 170.4 ms | 0.0202 | 49.4× real time | 86.9 ms | 73.0 ms (`466 tok/s`) | 8.3 ms | 8.19 GiB |
+
+Parity: `f16` and `f32` on the Arc Pro B60 produce byte-identical transcripts and identical 2-stage word timestamps
+(`0.000 s` max word start/end difference across all 22 words on the 8.43 s clip; exact auto-detect match when
+`language` is omitted; 0 dropped words across 49.40 s energy-split chunk boundaries).
+
+### Cohere Transcribe 2.0 Nano
+
+`CohereLabs/cohere-transcribe-2.0-nano` (`cohere_asr_v2`, Apache-2.0, 456M parameters): the compact sibling of Cohere
+Transcribe 2.0 with a 24-layer FastConformer encoder (`D=768`, 8 heads, `hd=96`, MLP `2304`), a 4-layer Transformer
+decoder (`D=1024`, GQA `8/4`), and the same 2-stage alignment head (CTC at layer 8, word-boundary head at layer 18) in
+under 0.9 GiB VRAM.
+
+Serve, run & benchmark:
+
+```bash
+xpu-serve serve -hf CohereLabs/cohere-transcribe-2.0-nano --device GPU
+xpu-serve run   -hf CohereLabs/cohere-transcribe-2.0-nano --device GPU --audio speech.wav --language en --format srt
+xpu-serve bench -hf CohereLabs/cohere-transcribe-2.0-nano --device GPU --audio speech.wav --language en --timestamps --warmup 2 --runs 5
+```
+
+Measured on an Intel Arc Pro B60 (same 8.43 s and 49.40 s clips, p50 of 5 runs after 2 warmup):
+
+| Setting | Clip | Total | RTF | Speed | Encode | Decode | Align (2-stage) | Weight VRAM |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| `f16` (default) | 8.43 s (34 tok) | **50.0 ms** | **0.0059** | **168.3× real time** | 26.5 ms | 22.6 ms (`1,460 tok/s`) | — | 0.87 GiB |
+| `f16` + word timestamps | 8.43 s (34 tok) | **72.8 ms** | **0.0086** | **115.7× real time** | 36.6 ms | 24.7 ms (`1,335 tok/s`) | 10.0 ms | 0.87 GiB |
+| `f16` + word timestamps | 49.40 s (171 tok, 2 chunks) | **307.7 ms** | **0.0062** | **160.6× real time** | 142.4 ms | 121.4 ms (`1,400 tok/s`) | 41.9 ms | 0.87 GiB |
+| `f32` + word timestamps | 8.43 s (34 tok) | 83.1 ms | 0.0099 | 101.4× real time | 34.8 ms | 39.1 ms (`845 tok/s`) | 7.9 ms | 1.74 GiB |
+
+Parity: exact transcript and `0.000 s` max word-timestamp difference across `cpu-ref` fp32, SYCL `f32`, and SYCL `f16`
+on Arc Pro B60.
 
 ### Qwen3-ASR-1.7B
 

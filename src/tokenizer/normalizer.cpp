@@ -1,10 +1,12 @@
 #include "tokenizer/normalizer.h"
 
+#include <cstring>
 #include <vector>
 
 #include "tokenizer/json_fields.h"
 #include "tokenizer/unicode.h"
 #include "tokenizer/utf8.h"
+#include "util/base64.h"
 #include "util/error.h"
 
 namespace xs::tok {
@@ -52,6 +54,75 @@ private:
 class NfcNormalizer final : public Normalizer {
 public:
     std::string normalize(std::string_view text) const override { return unicode::nfc(text); }
+};
+
+// SentencePiece precompiled_charsmap normalizer (Darts double-array trie + null-terminated replacement blob).
+class PrecompiledNormalizer final : public Normalizer {
+public:
+    explicit PrecompiledNormalizer(std::string_view b64) {
+        if (b64.empty()) return;
+        const auto raw = base64_decode(b64);
+        if (!raw || raw->size() < 4) fail("tokenizer.json normalizer 'Precompiled' has invalid base64 charsmap");
+        uint32_t trie_bytes = 0;
+        std::memcpy(&trie_bytes, raw->data(), 4);
+        if (trie_bytes % 4 != 0 || 4u + trie_bytes > raw->size()) {
+            fail("tokenizer.json normalizer 'Precompiled' has malformed trie size ", trie_bytes);
+        }
+        trie_.resize(trie_bytes / 4);
+        if (trie_bytes > 0) std::memcpy(trie_.data(), raw->data() + 4, trie_bytes);
+        normalized_.assign(reinterpret_cast<const char*>(raw->data() + 4 + trie_bytes),
+                           raw->size() - 4 - trie_bytes);
+    }
+
+    std::string normalize(std::string_view text) const override {
+        if (trie_.empty() || text.empty()) return std::string(text);
+        std::string out;
+        out.reserve(text.size());
+        const size_t n = text.size();
+        size_t pos = 0;
+        while (pos < n) {
+            size_t best_len = 0;
+            uint32_t best_val = 0;
+            uint32_t node = 0;
+            uint32_t unit = trie_[0];
+            node ^= offset_of(unit);
+            for (size_t i = pos; i < n; ++i) {
+                const uint8_t c = static_cast<uint8_t>(text[i]);
+                if (c == 0) break;
+                node ^= c;
+                if (node >= trie_.size()) break;
+                unit = trie_[node];
+                if (label_of(unit) != c) break;
+                node ^= offset_of(unit);
+                if (has_leaf(unit) && node < trie_.size()) {
+                    best_len = i - pos + 1;
+                    best_val = value_of(trie_[node]);
+                }
+            }
+            if (best_len > 0 && best_val < normalized_.size()) {
+                const char* s = normalized_.data() + best_val;
+                const size_t max_len = normalized_.size() - best_val;
+                const void* nul = std::memchr(s, '\0', max_len);
+                const size_t rep_len = nul ? static_cast<size_t>(static_cast<const char*>(nul) - s) : max_len;
+                out.append(s, rep_len);
+                pos += best_len;
+            } else {
+                const size_t clen = utf8::char_length(text, pos);
+                out.append(text.substr(pos, clen));
+                pos += clen;
+            }
+        }
+        return out;
+    }
+
+private:
+    static uint32_t has_leaf(uint32_t u) { return (u >> 8) & 1u; }
+    static uint32_t value_of(uint32_t u) { return u & ((1u << 31) - 1u); }
+    static uint32_t label_of(uint32_t u) { return u & ((1u << 31) | 0xFFu); }
+    static uint32_t offset_of(uint32_t u) { return (u >> 10) << ((u & (1u << 9)) >> 6); }
+
+    std::vector<uint32_t> trie_;
+    std::string normalized_;
 };
 
 // Hugging Face's BertNormalizer (normalizers/bert.rs), its steps in its order. strip_accents is NFD without the
@@ -173,6 +244,9 @@ std::unique_ptr<Normalizer> make_normalizer(const nlohmann::json& config) {
                                                  bool_field_or(config, "strip_right", false, kWhat));
     }
     if (type == "NFC") return std::make_unique<NfcNormalizer>();
+    if (type == "Precompiled") {
+        return std::make_unique<PrecompiledNormalizer>(string_field(config, "precompiled_charsmap", kWhat));
+    }
     if (type == "BertNormalizer") return make_bert(config);
     if (type == "Sequence") return make_sequence(config);
     refuse_component(kWhat, type);

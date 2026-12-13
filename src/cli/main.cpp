@@ -32,13 +32,16 @@
 #include "imagegen/service.h"
 #include "hub/fit_devices.h"
 #include "hub/model_source.h"
+#include "models/cohere_asr/cohere_asr.h"
 #include "models/letter_readout/letter_readout.h"
 #include "models/policy.h"
 #include "policy/runner.h"
 #include "policy/service.h"
 #include "server/decision_handlers.h"
 #include "server/server.h"
+#include "server/transcription_handlers.h"
 #include "service/engine_service.h"
+#include "service/transcriber_service.h"
 #include "speech/runner.h"
 #include "speech/service.h"
 #include "util/timer.h"
@@ -752,6 +755,15 @@ int cmd_serve(const std::vector<std::string>& argv) {
         srv.run();
         return 0;
     }
+    if (model_kind(dir) == ModelKind::Transcription) {  // OpenAI /v1/audio/transcriptions + /v1/realtime
+        refuse_flags(a, {"set-size"}, "a transcription model");
+        refuse_split(so, "a transcription model");
+        auto service = TranscriberService::create(dir, so.backend, so.session, so.model_id);
+        server::Server srv(*service, opts);
+        log::info("serving transcription model ", service->model().id, " on http://", opts.host, ":", opts.port);
+        srv.run();
+        return 0;
+    }
     if (model_kind(dir) == ModelKind::Embedding) {  // the embeddings API
         auto embeddings = EmbeddingService::create(tok::Tokenizer::load(dir),
                                                    EmbeddingRunner::create(dir, embedding_options(a, so)));
@@ -954,6 +966,68 @@ int run_speech(const Args& a, const std::string& dir) {
     return 0;
 }
 
+int run_transcription(const Args& a, const std::string& dir) {
+    refuse_flags(a, {"image", "request", "system", "raw", "think"}, "a transcription model");
+    XS_CHECK(a.has("audio"), "a transcription model reads an audio file: --audio clip.wav");
+    const ServiceOptions so = service_options(a);
+    refuse_split(so, "a transcription model");
+    auto service = TranscriberService::create(dir, so.backend, so.session, so.model_id);
+
+    std::ifstream in(a.get("audio"), std::ios::binary);
+    XS_CHECK(in.good(), "could not read audio file '", a.get("audio"), "'");
+    const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)), {});
+
+    TranscriptionRequest req;
+    req.clip = audio::decode(bytes);
+    req.language = a.get("language");
+    req.transcript_mode = a.get("mode");
+    req.sampling = sampling_from(a, service->model().default_sampling);
+    if (a.has("max-tokens")) req.max_tokens = a.get_int("max-tokens");
+
+    const std::string format = a.has("format") ? a.get("format") : "text";
+    const bool want_ts = a.has("timestamps") || format == "verbose_json" || format == "srt" || format == "vtt";
+    if (want_ts) {
+        req.want_word_timestamps = true;
+        req.want_segment_timestamps = true;
+    }
+
+    const bool stream_text = (format == "text" && !want_ts);
+    const TranscriptionResult r = service->transcribe(
+        req, stream_text ? TextCallback([](std::string_view delta) {
+            std::fwrite(delta.data(), 1, delta.size(), stdout);
+            std::fflush(stdout);
+            return true;
+        })
+                         : TextCallback{});
+    if (r.finish == FinishReason::Error) fail("transcription failed: ", r.error);
+    if (stream_text) {
+        std::printf("\n");
+    } else if (format == "text") {
+        std::printf("%s\n", r.text.c_str());
+    } else if (format == "json") {
+        std::printf("%s\n", server::transcription_response(r).dump(2).c_str());
+    } else if (format == "verbose_json") {
+        std::printf("%s\n", server::transcription_verbose_response(r, true, true).dump(2).c_str());
+    } else if (format == "srt") {
+        std::printf("%s", cohere_asr::format_srt(r.segments).c_str());
+    } else if (format == "vtt") {
+        std::printf("%s", cohere_asr::format_vtt(r.segments).c_str());
+    } else {
+        fail("--format must be text, json, verbose_json, srt or vtt, got '", format, "'");
+    }
+    const double total_ms = r.stats.encode_ms + r.stats.prefill_ms + r.stats.decode_ms + r.align_ms;
+    std::fprintf(stderr,
+                 "[%.2f s audio in %d piece(s): encode %.1f ms, prefill %.1f ms, decode %.1f ms (%d tok, %.1f tok/s)",
+                 r.seconds, r.pieces, r.stats.encode_ms, r.stats.prefill_ms, r.stats.decode_ms,
+                 r.stats.generated_tokens, r.stats.decode_tok_per_s());
+    if (r.align_ms > 0.0) {
+        std::fprintf(stderr, ", align %.1f ms (%zu words)", r.align_ms, r.words.size());
+    }
+    std::fprintf(stderr, " | total %.1f ms (RTF %.4f, %.1fx realtime)]\n", total_ms,
+                 total_ms / 1000.0 / std::max(r.seconds, 1e-9), r.seconds * 1000.0 / std::max(total_ms, 1e-9));
+    return 0;
+}
+
 int cmd_run(const std::vector<std::string>& argv) {
     Args a;
     add_engine_options(a);
@@ -976,7 +1050,11 @@ int cmd_run(const std::vector<std::string>& argv) {
         .value("size", "image models: WIDTHxHEIGHT (default: the model's)")
         .value("steps", "image models: denoising steps (default: the model's)")
         .value("image", "image file(s) for the first message, comma-separated (PNG, JPEG, BMP, GIF)")
-        .value("audio", "audio file(s) for the first message, comma-separated (WAV, MP3, FLAC)")
+        .value("audio", "audio file(s) for the first message or transcription (WAV, MP3, FLAC)")
+        .value("language", "transcription models: ISO 639-1 language code or name (default: auto-detect)")
+        .value("mode", "transcription models: transcript_mode ('verbatim' or 'clean')")
+        .value("format", "transcription models: output format (text, json, verbose_json, srt, vtt)")
+        .flag("timestamps", "transcription models: compute word and segment timestamps")
         .value("request",
                "decision models: a file holding a System One request ({\"state\", \"questions\"}); its "
                "answers are printed as the API returns them")
@@ -989,6 +1067,7 @@ int cmd_run(const std::vector<std::string>& argv) {
     if (model_kind(dir) == ModelKind::Embedding) return run_embedding(a, dir);
     if (model_kind(dir) == ModelKind::Image) return run_image(a, dir);
     if (model_kind(dir) == ModelKind::Speech) return run_speech(a, dir);
+    if (model_kind(dir) == ModelKind::Transcription) return run_transcription(a, dir);
     if (decides(a, dir)) return run_decision(a, dir);
     refuse_flags(a, {"set-size"}, "a language model");
     auto service = EngineService::create(dir, service_options(a));
@@ -1418,6 +1497,69 @@ int bench_speech(const Args& a, const std::string& dir) {
     return 0;
 }
 
+int bench_transcription(const Args& a, const std::string& dir) {
+    const ServiceOptions so = service_options(a);
+    refuse_split(so, "a transcription model");
+    auto service = TranscriberService::create(dir, so.backend, so.session, so.model_id);
+
+    TranscriptionRequest req;
+    if (a.has("audio")) {
+        std::ifstream in(a.get("audio"), std::ios::binary);
+        XS_CHECK(in.good(), "could not read audio file '", a.get("audio"), "'");
+        const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)), {});
+        req.clip = audio::decode(bytes);
+    } else {
+        req.clip.sample_rate = 16000;
+        req.clip.samples.assign(16000 * 5, 0.0f);  // 5 s synthetic silence fallback
+    }
+    req.language = a.get("language");
+    req.transcript_mode = a.get("mode");
+    req.sampling = sampling_from(a, service->model().default_sampling);
+    req.want_word_timestamps = a.has("timestamps");
+    req.want_segment_timestamps = a.has("timestamps");
+
+    const int warmup = a.get_int("warmup");
+    const int runs = a.get_int("runs");
+    for (int w = 0; w < warmup; ++w) (void)service->transcribe(req, {});
+
+    std::vector<double> enc, pre, dec, align, total, rtf, tok_s;
+    int gen_toks = 0;
+    double audio_s = 0.0;
+    std::string last_text;
+    for (int run = 0; run < runs; ++run) {
+        const TranscriptionResult r = service->transcribe(req, {});
+        if (r.finish == FinishReason::Error) fail("transcription failed: ", r.error);
+        const double tot = r.stats.encode_ms + r.stats.prefill_ms + r.stats.decode_ms + r.align_ms;
+        enc.push_back(r.stats.encode_ms);
+        pre.push_back(r.stats.prefill_ms);
+        dec.push_back(r.stats.decode_ms);
+        align.push_back(r.align_ms);
+        total.push_back(tot);
+        rtf.push_back(tot / 1000.0 / std::max(r.seconds, 1e-9));
+        tok_s.push_back(r.stats.decode_tok_per_s());
+        gen_toks = r.stats.generated_tokens;
+        audio_s = r.seconds;
+        last_text = r.text;
+        if (a.has("verbose")) {
+            std::printf("run %d: %.2f s audio -> %d tok | enc %.1f ms, dec %.1f ms (%.1f tok/s), align %.1f ms | "
+                        "total %.1f ms (RTF %.4f)\n",
+                        run, r.seconds, gen_toks, r.stats.encode_ms, r.stats.decode_ms, r.stats.decode_tok_per_s(),
+                        r.align_ms, tot, tot / 1000.0 / std::max(r.seconds, 1e-9));
+        }
+    }
+    std::printf("%s (%s): %s %s %s\n", service->model().id.c_str(), service->model().arch.c_str(), so.backend.c_str(),
+                so.session.device.empty() ? "default" : so.session.device.c_str(),
+                std::string(dtype_name(so.session.precision)).c_str());
+    std::printf("p50 of %d runs after %d untimed: %.2f s audio (%d tok) in %.1f ms (RTF %.4f, %.1fx realtime) | "
+                "encode %.1f ms, prefill %.1f ms, decode %.1f ms (%.1f tok/s)",
+                runs, warmup, audio_s, gen_toks, percentile(total, 0.5), percentile(rtf, 0.5),
+                audio_s * 1000.0 / std::max(percentile(total, 0.5), 1e-9), percentile(enc, 0.5), percentile(pre, 0.5),
+                percentile(dec, 0.5), percentile(tok_s, 0.5));
+    if (req.want_word_timestamps) std::printf(", align %.1f ms", percentile(align, 0.5));
+    std::printf("\ntranscript: %s\n", last_text.c_str());
+    return 0;
+}
+
 int cmd_bench(const std::vector<std::string>& argv) {
     Args a;
     add_engine_options(a);
@@ -1447,6 +1589,10 @@ int cmd_bench(const std::vector<std::string>& argv) {
         .value("speed", "speech models: speaking speed multiplier (default: 1.0)")
         .value("voice-audio", "speech models: a clip of the voice to clone, with --voice-text")
         .value("voice-text", "speech models: the transcript of --voice-audio")
+        .value("audio", "transcription models: audio file to benchmark (WAV, MP3, FLAC)")
+        .value("language", "transcription models: ISO 639-1 language code or name (default: auto-detect)")
+        .value("mode", "transcription models: transcript_mode ('verbatim' or 'clean')")
+        .flag("timestamps", "transcription models: include word/segment alignment head in timing")
         .value("warmup", "policies and embedding models: untimed runs after compiling", "3")
         .value("batch", "embedding models: texts in the request that measures throughput", "32")
         .value("request",
@@ -1468,6 +1614,7 @@ int cmd_bench(const std::vector<std::string>& argv) {
     if (model_kind(dir) == ModelKind::Embedding) return bench_embedding(a, dir);
     if (model_kind(dir) == ModelKind::Image) return bench_image(a, dir);
     if (model_kind(dir) == ModelKind::Speech) return bench_speech(a, dir);
+    if (model_kind(dir) == ModelKind::Transcription) return bench_transcription(a, dir);
     if (decides(a, dir)) return bench_decision(a, dir);
     refuse_flags(a, {"set-size"}, "a language model");
     auto service = EngineService::create(dir, service_options(a));

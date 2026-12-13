@@ -47,9 +47,11 @@ optimized one) and what was measured**; this page says what is supported and how
   tower's file (`mmproj-*.gguf`) too
 - ✅ **Audio and images in chat**: Qwen3-Omni-30B-A3B's thinker and Gemma 4 12B (text, audio and images in, text
   and tool calls out), as `input_audio` and `image_url` parts
-- ✅ **Speech recognition** (Qwen3-ASR) behind `/v1/audio/transcriptions` (json, text or streamed), OpenAI's
-  realtime API (`/v1/realtime`: audio streamed over a WebSocket, turns found by voice activity) and as `input_audio`
-  in chat: WAV, MP3 or FLAC, long audio cut at quiet points
+- ✅ **Speech recognition** (**Cohere Transcribe 2.0 & 2.0 Nano** with built-in 10 ms word/segment timestamps,
+  `verbose_json`/`srt`/`vtt` subtitles and `transcript_mode`; and Qwen3-ASR) behind `/v1/audio/transcriptions` (json,
+  text, verbose_json, srt, vtt, or streamed SSE), OpenAI's realtime API (`/v1/realtime`: audio streamed over a
+  WebSocket, turns found by voice activity) and (Qwen3-ASR) as `input_audio` in chat: WAV, MP3 or FLAC, long audio cut
+  at quiet points
 - ✅ **Quantized packs**: q8 and q4 from `xpu-serve convert` (q4 by GPTQ, calibrated layer after layer on the model
   itself; AWQ, AWQ then GPTQ, and round to nearest by choice); `xpu-serve perplexity` measures a pack against its
   checkpoint (KL divergence, the same top token)
@@ -95,8 +97,8 @@ Not yet:
   drafter (DFlash, DSpine, DSpark), the drafts of several requests in one run (an MTP head's already are, and every
   drafter's verifies).
 - One model across two GPUs.
-- Timestamps and translation of speech; speech output; video input; images for SenseNova Loop; images from remote
-  URLs; image editing (`/v1/images/edits`).
+- Speech translation (`/v1/audio/translations`); video input; images for SenseNova Loop; images from remote URLs;
+  image editing (`/v1/images/edits`).
 - The prompt's log-probabilities (`echo`, `prompt_logprobs`), `best_of` and beam search, a rerank API.
 
 ## Supported models
@@ -133,6 +135,7 @@ Each model's recipe has its commands and numbers.
 | Laya | decision | `convaiinnovations/laya` | original, GGUF | [recipe](model_recipes.md#laya) |
 | Julia-1 | decision | `SupersonicLabs/Julia-1` | original, GGUF | [recipe](model_recipes.md#julia-1) |
 | Qwen3-Omni-30B-A3B-Instruct | language, audio and images in, MoE | `Qwen/Qwen3-Omni-30B-A3B-Instruct` | q4 pack | [recipe](model_recipes.md#qwen3-omni-30b-a3b-instruct) |
+| Cohere Transcribe 2.0 / 2.0 Nano | speech recognition + timestamps | `CohereLabs/cohere-transcribe-2.0`, `CohereLabs/cohere-transcribe-2.0-nano` | original | [2.0](model_recipes.md#cohere-transcribe-20), [Nano](model_recipes.md#cohere-transcribe-20-nano) |
 | Qwen3-ASR-1.7B / 0.6B | speech recognition | `Qwen/Qwen3-ASR-1.7B`, `Qwen/Qwen3-ASR-0.6B` | original, q8 / q4 pack | [1.7B](model_recipes.md#qwen3-asr-17b), [0.6B](model_recipes.md#qwen3-asr-06b) |
 | all-MiniLM-L6-v2 | embedding | `sentence-transformers/all-MiniLM-L6-v2` | original | [recipe](model_recipes.md#all-minilm-l6-v2) |
 | bge-small-en-v1.5 | embedding | `BAAI/bge-small-en-v1.5` | original | [recipe](model_recipes.md#bge-small-en-v15) |
@@ -491,12 +494,14 @@ curl -s http://127.0.0.1:8080/v1/audio/transcriptions -F file=@speech.wav -F lan
   WebM) are refused with an ffmpeg command line that converts them.
 - `language`: an ISO 639-1 code or a name (`en`, `English`, `yue`); without it the model finds the language.
   `prompt` becomes the model's system turn (context such as names and terms); `temperature` 0 to 1.
-- `response_format` `json` or `text`; `stream=true` sends `transcript.text.delta` events as the text is decoded and a
-  `transcript.text.done` event with the whole text and its usage.
-- Audio longer than the model's piece (20 minutes for Qwen3-ASR) is cut at its quietest moments and the pieces'
-  texts joined.
-- Refused by name: timestamps (`verbose_json`, `srt`, `vtt`, `timestamp_granularities[]`), `diarized_json`, and
-  `/v1/audio/translations` (the model transcribes only).
+- `response_format`: `json` or `text` on every ASR model; `verbose_json`, `srt`, `vtt`, and
+  `timestamp_granularities[]` (`word` and/or `segment`) on models with a built-in forced aligner (**Cohere Transcribe
+  2.0** and **2.0 Nano**), refused by name on models without one (Qwen3-ASR). `transcript_mode` (`verbatim` or `clean`)
+  controls disfluencies on Cohere Transcribe 2.0. `stream=true` sends `transcript.text.delta` events as the text is
+  decoded and a `transcript.text.done` event with the whole text and its usage.
+- Audio longer than the model's piece (30–35 s energy-split chunks for Cohere Transcribe 2.0; 20 minutes for Qwen3-ASR)
+  is cut at its quietest moments and the pieces' texts (and timestamps) joined.
+- Refused by name: `diarized_json`, and `/v1/audio/translations` (the models transcribe only).
 
 Decision [0023](docs/decisions/0023-speech-recognition.md) has the details.
 

@@ -3,6 +3,7 @@
 #include "audio/audio.h"
 #include "models/bert/bert.h"
 #include "models/clef/clef.h"
+#include "models/cohere_asr/cohere_asr.h"
 #include "models/d1/d1.h"
 #include "models/common/sentence_transformers.h"
 #include "models/config_util.h"
@@ -28,6 +29,7 @@
 #include "models/qwen3_omni/qwen3_omni.h"
 #include "models/qwen_image/qwen_image.h"
 #include "models/speech_model.h"
+#include "models/transcriber_model.h"
 #include "models/zaya/zaya.h"
 #include "util/error.h"
 
@@ -125,6 +127,7 @@ ModelKind model_kind(const std::filesystem::path& dir) {
     // A diffusers pipeline keeps a config.json per component and model_index.json at the top.
     if (is_image_pipeline(dir)) return ModelKind::Image;
     if (is_speech_model(dir)) return ModelKind::Speech;
+    if (is_transcriber_model(dir)) return ModelKind::Transcription;
     const auto config = cfg::read_json(dir / "config.json");
     // LeRobot policies name their type under "type"; Hugging Face models under "model_type".
     if (config.contains("type") && !config.contains("model_type")) return ModelKind::Policy;
@@ -281,6 +284,27 @@ std::unique_ptr<SpeechModel> load_speech_model(const std::filesystem::path& dir)
     std::string list;
     for (const auto& t : supported_speech_models()) list += (list.empty() ? "" : ", ") + t;
     fail("'", dir.string(), "' is not a text-to-speech model this build serves (", list, ")");
+}
+
+std::vector<std::string> supported_transcriber_models() { return {"cohere_asr_v2"}; }
+
+bool is_transcriber_model(const std::filesystem::path& dir) {
+    std::error_code ec;
+    if (!std::filesystem::exists(dir / "config.json", ec)) return false;
+    const auto config = cfg::read_json(dir / "config.json");
+    const auto types = supported_transcriber_models();
+    return config.contains("model_type") && config.at("model_type").is_string() &&
+           std::find(types.begin(), types.end(), config.at("model_type").get<std::string>()) != types.end();
+}
+
+std::unique_ptr<TranscriberModel> load_transcriber_model(const std::filesystem::path& dir) {
+    if (!std::filesystem::is_directory(dir)) fail("model directory '", dir.string(), "' does not exist");
+    const auto config = cfg::read_json(dir / "config.json");
+    const std::string type = config.value("model_type", "");
+    if (type == "cohere_asr_v2") return cohere_asr::load(dir, config);
+    std::string list;
+    for (const auto& t : supported_transcriber_models()) list += (list.empty() ? "" : ", ") + t;
+    fail("'", dir.string(), "' is not a transcription model this build serves (", list, ")");
 }
 
 std::vector<std::string> supported_image_pipelines() { return {"QwenImage21Pipeline"}; }

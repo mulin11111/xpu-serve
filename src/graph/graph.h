@@ -119,6 +119,7 @@ enum class OpKind : uint8_t {
                  //  below
     BiLstm,      // (x [T, I], w_ih [4H, I], w_hh [4H, H], b_ih [4H], b_hh [4H], w_ih_r, w_hh_r, b_ih_r, b_hh_r)
                  // -> [T, 2H] f32: 1-layer bidirectional LSTM (PyTorch nn.LSTM gate order i, f, g, o)
+    GroupNorm,   // (x [N, C, H, W], w [C], b [C]) -> [N, C, H, W] f32: nn.GroupNorm(groups, C, eps)
 };
 
 // SparseAttention (A = SparseAttentionAttrs): the step's T queries are the last T of the L keys, query t at position
@@ -224,9 +225,10 @@ struct ScaleAttrs {
 struct SoftcapAttrs {
     float cap = 0.0f;
 };
-struct NormAttrs {  // RmsNorm, LayerNorm
+struct NormAttrs {  // RmsNorm, LayerNorm, GroupNorm
     float eps = 1e-6f;
     int axis = -1;  // RmsNorm: the axis it normalizes over (-1: the last; 1: a [N, C, H, W] map's channels)
+    int groups = 1; // GroupNorm: number of channel groups (divides C)
 };
 struct ReshapeAttrs {
     Dims shape;
@@ -427,6 +429,7 @@ public:
     Value l2_clip(Value x, float threshold, float eps = 1e-6f);
     Value layer_norm(Value x, float eps);
     Value layer_norm(Value x, Value weight, Value bias, float eps);
+    Value group_norm(Value x, Value weight, Value bias, int num_groups, float eps);
     Value reshape(Value x, Dims shape);
     Value slice(Value x, int axis, int64_t begin, int64_t end = kSliceEnd);
     Value transpose(Value x, std::vector<int> perm);

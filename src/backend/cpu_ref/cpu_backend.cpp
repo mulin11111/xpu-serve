@@ -162,10 +162,16 @@ class CpuProgram {
         for (const graph::RecurrentSlot& r : graph_.recurrent_slots())
             recurrent_.push_back(fixed_slot(false, r.label, static_cast<size_t>(r.heads * r.key_dim * r.value_dim)));
         const auto& nodes = graph_.nodes();
+        kv_written_.assign(kv_.size(), 0);
         for (size_t i = 0; i < nodes.size(); ++i) {
             for (const Value& in : nodes[i].inputs)
                 last_use_[static_cast<size_t>(in.node)] = i;
-            reads_kv_ |= nodes[i].kind == OpKind::KvRead;
+            if (nodes[i].kind == OpKind::KvCache) {
+                kv_written_[static_cast<size_t>(std::get<graph::KvCacheAttrs>(nodes[i].attrs).slot)] = 1;
+                writes_kv_ = true;
+            } else if (nodes[i].kind == OpKind::KvRead) {
+                reads_kv_ = true;
+            }
         }
         for (const auto& out : graph_.outputs())
             last_use_[static_cast<size_t>(out.value.node)] = nodes.size();
@@ -200,10 +206,14 @@ class CpuProgram {
                 }
             }
         } catch (...) {
-            for (size_t k : kv_) resize_kv(shared_.kv[k], before);  // a failed step leaves the KV state as it was
+            for (size_t j = 0; j < kv_.size(); ++j) {
+                if (kv_written_[j]) resize_kv(shared_.kv[kv_[j]], before);
+            }
             throw;
         }
-        for (size_t k : kv_) shared_.kv[k].len = step.kv_len;
+        for (size_t j = 0; j < kv_.size(); ++j) {
+            if (kv_written_[j]) shared_.kv[kv_[j]].len = step.kv_len;
+        }
         const auto commit = [&](const std::vector<size_t>& slots, std::vector<std::vector<float>>& states,
                                 std::vector<std::vector<HostTensor>>& kept) {
             for (size_t j = 0; j < slots.size(); ++j) {
@@ -231,7 +241,9 @@ class CpuProgram {
 
     // Tokens in the slots this program writes (they agree after every run and truncate).
     int64_t cached() const {
-        if (!kv_.empty() && !reads_kv_) return shared_.kv[kv_[0]].len;
+        for (size_t j = 0; j < kv_.size(); ++j) {
+            if (kv_written_[j]) return shared_.kv[kv_[j]].len;
+        }
         if (!conv_.empty()) return shared_.fixed[conv_[0]].tokens;
         if (!recurrent_.empty()) return shared_.fixed[recurrent_[0]].tokens;
         return 0;
@@ -249,10 +261,11 @@ class CpuProgram {
                          "tokens)");
             }
         }
-        if (!reads_kv_) {
-            for (size_t k : kv_) {
-                resize_kv(shared_.kv[k], n);
-                shared_.kv[k].len = n;
+        if (writes_kv_) {
+            for (size_t j = 0; j < kv_.size(); ++j) {
+                if (!kv_written_[j]) continue;
+                resize_kv(shared_.kv[kv_[j]], n);
+                shared_.kv[kv_[j]].len = n;
             }
         }
         for (const std::vector<size_t>* slots : {&conv_, &recurrent_}) {
@@ -427,8 +440,8 @@ class CpuProgram {
         }
         XS_CHECK(!have_tokens || step.tokens >= graph_.min_tokens(), "a run of ", step.tokens,
                  " tokens; this program takes at least ", graph_.min_tokens());
-        // A program reading KV slots sees their length; one writing state extends it by T.
-        step.kv_len = reads_kv_ ? shared_.kv[kv_[0]].len : cached() + step.tokens;
+        // A program writing KV extends its written slots by T; one only reading KV sees their length.
+        step.kv_len = writes_kv_ ? cached() + step.tokens : (reads_kv_ ? shared_.kv[kv_[0]].len : cached() + step.tokens);
         for (const Value& v : graph_inputs) {
             const HostTensor& t = inputs.at(input_name(v));
             XS_CHECK(t.shape() == resolve(graph_.type(v).shape, step), "input '", input_name(v), "' must have shape ",
@@ -442,8 +455,12 @@ class CpuProgram {
 
     void check_output_shapes(size_t i, const std::vector<HostTensor>& produced, const Step& step) const {
         const Node& n = graph_.nodes()[i];
+        Step s = step;
+        if (n.kind == OpKind::KvRead) {
+            s.kv_len = shared_.kv[kv_[static_cast<size_t>(std::get<graph::KvCacheAttrs>(n.attrs).slot)]].len;
+        }
         for (size_t j = 0; j < n.outputs.size(); ++j) {
-            const Dims expected = resolve(n.outputs[j].shape, step);
+            const Dims expected = resolve(n.outputs[j].shape, s);
             XS_CHECK(produced[j].shape() == expected, "node ", i, " (", n.label, ": ", graph::op_name(n.kind),
                      ") produced ", dims_to_string(produced[j].shape()), ", expected ", dims_to_string(expected));
         }
@@ -681,6 +698,10 @@ class CpuProgram {
                 const HostTensor w = f32(1), b = f32(2);
                 return {cpu_ref::layer_norm(f32(0), &w, &b, eps)};
             }
+            case OpKind::GroupNorm: {
+                const auto& a = std::get<graph::NormAttrs>(n.attrs);
+                return {cpu_ref::group_norm(f32(0), f32(1), f32(2), a.groups, a.eps)};
+            }
             case OpKind::BiLstm:
                 return {cpu_ref::bilstm(*pool_, f32(0), f32(1), f32(2), f32(3), f32(4), f32(5), f32(6), f32(7),
                                         f32(8))};
@@ -774,7 +795,9 @@ class CpuProgram {
     const int64_t max_context_;
     const quant::KvFormats kv_format_;  // the cache holds each appended row as the value its format stores
     const int64_t rewind_tokens_;
-    bool reads_kv_ = false;               // the program reads its KV slots (KvRead) instead of appending
+    bool reads_kv_ = false;               // the program has a KvRead node
+    bool writes_kv_ = false;              // the program has a KvCache node
+    std::vector<uint8_t> kv_written_;     // 1 for each slot in kv_ that a KvCache writes
     std::vector<size_t> kv_, conv_, recurrent_;  // the shared slot of each of the graph's slots
 };
 

@@ -758,8 +758,14 @@ public:
         // anything but Attention or SparseAttention reads one; otherwise L only reaches those (and outputs), resolved
         // per run (a plan per L would be built again at every decode step).
         const auto has_l = [](const Dims& d) { return std::find(d.begin(), d.end(), kL) != d.end(); };
+        kv_written_.assign(graph_.kv_slots().size(), 0);
         for (const Node& n : graph_.nodes()) {
-            reads_kv_ |= n.kind == OpKind::KvRead;
+            if (n.kind == OpKind::KvCache) {
+                kv_written_[static_cast<size_t>(std::get<graph::KvCacheAttrs>(n.attrs).slot)] = 1;
+                writes_kv_ = true;
+            } else if (n.kind == OpKind::KvRead) {
+                reads_kv_ = true;
+            }
             if (n.kind != OpKind::KvCache && n.kind != OpKind::KvRead) {
                 for (const auto& t : n.outputs)
                     l_dependent_ |= has_l(t.shape);
@@ -852,7 +858,7 @@ public:
         std::vector<HostTensor> keep_alive;  // host sources of pending copies
         rewinding_ = step.tokens <= shared_.rewind_tokens;
         try {
-            if (!reads_kv_) ensure_kv_capacity(step.kv_len);
+            if (writes_kv_) ensure_kv_capacity(step.kv_len);
             const Plan& plan = plan_for(step);
             shared_.ensure_arena(plan.arena_bytes);
             shared_.staging.ensure(staging_bytes(plan, step));
@@ -1140,8 +1146,10 @@ public:
 
     // The current sequence's slots after a step of `step` that succeeded.
     void commit(const Step& step) {
-        if (!reads_kv_) {
-            for (size_t k : kv_slot_) shared_.kv[k].len = step.kv_len;
+        if (writes_kv_) {
+            for (size_t j = 0; j < kv_slot_.size(); ++j) {
+                if (kv_written_[j]) shared_.kv[kv_slot_[j]].len = step.kv_len;
+            }
         }
         for (size_t k = 0; k < fixed_slot_.size(); ++k) {
             SharedFixed& st = shared_.fixed[fixed_slot_[k]];
@@ -1509,8 +1517,9 @@ public:
     }
     // The KV slots this program writes at the capacity need() bills (no slot holds anything yet).
     void reserve_kv(int64_t step) {
-        if (reads_kv_) return;
+        if (!writes_kv_) return;
         for (size_t j = 0; j < kv_slot_.size(); ++j) {
+            if (!kv_written_[j]) continue;
             SharedKv& kv = shared_.kv[kv_slot_[j]];
             KvBuffers& b = kv.buf;
             const int64_t cap = kv_capacity(kv, step, max_context_);
@@ -1531,7 +1540,9 @@ public:
 
     // Tokens in the slots this program writes (they agree after every run and truncate).
     int64_t cached() const {
-        if (!kv_slot_.empty() && !reads_kv_) return shared_.kv[kv_slot_[0]].len;
+        for (size_t j = 0; j < kv_slot_.size(); ++j) {
+            if (kv_written_[j]) return shared_.kv[kv_slot_[j]].len;
+        }
         if (!fixed_slot_.empty()) return shared_.fixed[fixed_slot_[0]].tokens;
         return 0;
     }
@@ -1545,17 +1556,19 @@ public:
                      "cannot truncate to ", n, " tokens: conv and recurrent state summarize the whole sequence (the ",
                      "last step can be undone whole; a count inside it only when it had up to rewind_tokens tokens)");
         }
-        if (!reads_kv_) {
-            for (size_t k : kv_slot_) {
-                const SharedKv& s = shared_.kv[k];
+        if (writes_kv_) {
+            for (size_t j = 0; j < kv_slot_.size(); ++j) {
+                if (!kv_written_[j]) continue;
+                const SharedKv& s = shared_.kv[kv_slot_[j]];
                 XS_CHECK(n == 0 || s.base == 0 || n - s.spec.sliding_window >= s.base, "cannot truncate to ", n,
                          " tokens: kv slot '", s.spec.label, "' keeps the ", s.spec.sliding_window,
                          " tokens before its last step and holds none before token ", s.base);
             }
-            for (size_t k : kv_slot_) {
-                shared_.kv[k].len = n;
-                shared_.kv[k].keyed = std::min(shared_.kv[k].keyed, n);
-                if (n == 0) shared_.kv[k].base = 0;
+            for (size_t j = 0; j < kv_slot_.size(); ++j) {
+                if (!kv_written_[j]) continue;
+                shared_.kv[kv_slot_[j]].len = n;
+                shared_.kv[kv_slot_[j]].keyed = std::min(shared_.kv[kv_slot_[j]].keyed, n);
+                if (n == 0) shared_.kv[kv_slot_[j]].base = 0;
             }
         }
         for (size_t f : fixed_slot_) rewind(shared_.fixed[f], n);
@@ -2217,6 +2230,11 @@ private:
                     XS_CHECK(dt(n.inputs[1]) == dt(n.inputs[2]) && dt(n.inputs[1]) == dt(n.inputs[5]) &&
                                  dt(n.inputs[1]) == dt(n.inputs[6]),
                              where(i), ": bilstm weight dtypes must agree");
+                    break;
+                case OpKind::GroupNorm:
+                    need(0, is_f32(0), "f32");
+                    need(1, is_f32(1), "f32");
+                    need(2, is_f32(2), "f32");
                     break;
                 case OpKind::MhcRoute: {
                     const int64_t s = std::get<graph::MhcRouteAttrs>(n.attrs).streams;
@@ -4938,6 +4956,7 @@ private:
     // into buffers kWindowSlack rows larger than they need, so it moves again only that many tokens later.
     void ensure_kv_capacity(int64_t tokens) {
         for (size_t j = 0; j < kv_slot_.size(); ++j) {
+            if (!kv_written_[j]) continue;
             SharedKv& s = shared_.kv[kv_slot_[j]];
             KvBuffers& b = s.buf;
             if (tokens - s.base <= b.capacity) continue;
@@ -5036,8 +5055,8 @@ private:
         if (have_tokens && step.tokens < graph_.min_tokens()) {
             fail("a run of ", step.tokens, " tokens; this program takes at least ", graph_.min_tokens());
         }
-        // A program reading KV slots sees their length; one writing state extends it by T.
-        step.kv_len = reads_kv_ ? shared_.kv[kv_slot_[0]].len : cached() + step.tokens;
+        // A program writing KV extends its written slots by T; one only reading KV sees their length.
+        step.kv_len = writes_kv_ ? cached() + step.tokens : (reads_kv_ ? shared_.kv[kv_slot_[0]].len : cached() + step.tokens);
         for (const Value& v : graph_inputs) {
             const HostTensor& t = inputs.at(input_name(v));
             if (t.shape() != resolve(graph_.type(v).shape, step)) {
@@ -5907,8 +5926,16 @@ private:
                                           n.inputs.size() == 6 ? in_f32(5) : nullptr, qs, cache, out);
                     return;
                 }
-                sycl_be::AttentionShape s = attention_shape(
-                    i, qs, ks, ks[0] == kL && qs.size() != 4 ? step.kv_len - kv_base(n.inputs[1]) : ks[0]);
+                const int64_t k_len = [&]() -> int64_t {
+                    if (ks[0] != kL || qs.size() == 4) return ks[0];
+                    const Node& kn = graph_.node(n.inputs[1]);
+                    if (kn.kind == OpKind::KvRead) {
+                        const auto slot = static_cast<size_t>(std::get<graph::KvCacheAttrs>(kn.attrs).slot);
+                        return shared_.kv[kv_slot_[slot]].len - kv_base(n.inputs[1]);
+                    }
+                    return step.kv_len - kv_base(n.inputs[1]);
+                }();
+                sycl_be::AttentionShape s = attention_shape(i, qs, ks, k_len);
                 s.groups = nullptr;
                 s.reach = nullptr;
                 s.rel = nullptr;
@@ -6005,6 +6032,12 @@ private:
                     sycl_be::layer_norm(q_, read_f32(0), shift, w, b, y, out_n / width, width,
                                         std::get<graph::NormAttrs>(n.attrs).eps);
                 });
+                return;
+            }
+            case OpKind::GroupNorm: {
+                const auto& a = std::get<graph::NormAttrs>(n.attrs);
+                const int64_t n_b = out_shape[0], c = out_shape[1], spatial = out_shape[2] * out_shape[3];
+                sycl_be::group_norm(q_, in_f32(0), in_f32(1), in_f32(2), out, n_b, c, spatial, a.groups, a.eps);
                 return;
             }
             case OpKind::BiLstm: {
@@ -7188,7 +7221,9 @@ private:
     std::vector<size_t> kv_slot_;     // the shared KV slot of each of the graph's
     std::vector<size_t> fixed_slot_;  // the shared slot of each conv slot, then each recurrent slot
     size_t conv_states_ = 0;
-    bool reads_kv_ = false;   // the program reads its KV slots (KvRead) instead of appending
+    bool reads_kv_ = false;   // the program has a KvRead node
+    bool writes_kv_ = false;  // the program has a KvCache node
+    std::vector<uint8_t> kv_written_;  // 1 for each slot in kv_slot_ that a KvCache writes
     std::map<std::string, std::vector<char>> live_;  // live_for, by the requested outputs
     // Two-stage heads (plan_heads): TopK(1) of a MatMul by a q8 head that sycl_two_stage_head.cpp takes, its x and
     // weight, and the other nodes reading the MatMul (a run asking for them computes the q8 head); per node, the head

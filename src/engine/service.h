@@ -50,6 +50,7 @@ public:
     // Speech recognition: only a model that transcribes takes it. Blocks until the transcript is complete; `on_text`
     // (may be empty) receives it as it decodes, on the engine thread. Thread-safe.
     virtual bool transcribes() const { return false; }
+    virtual bool supports_timestamps() const { return false; }
     virtual TranscriptionResult transcribe(const TranscriptionRequest& /*request*/, const TextCallback& /*on_text*/) {
         fail("model '", model().id, "' does not transcribe audio");
     }

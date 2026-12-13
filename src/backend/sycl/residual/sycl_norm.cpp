@@ -564,6 +564,41 @@ void instance_norm_adain(sycl::queue& q, const float* x, const float* scale, con
     });
 }
 
+void group_norm(sycl::queue& q, const float* x, const float* w, const float* b, float* y, int64_t n, int64_t c,
+                int64_t spatial, int64_t groups, float eps) {
+    if (n <= 0 || c <= 0 || spatial <= 0 || groups <= 0) return;
+    const int64_t c_per_g = c / groups;
+    const int64_t group_elems = c_per_g * spatial;
+    const size_t wg = group_elems >= 1024 ? 512 : (group_elems >= 256 ? 256 : 128);
+    const size_t total_groups = static_cast<size_t>(n * groups);
+    syclex::nd_launch(q, sycl::nd_range<1>(total_groups * wg, wg), [=](sycl::nd_item<1> it) {
+        const auto ng = static_cast<int64_t>(it.get_group(0));
+        const int64_t batch = ng / groups;
+        const int64_t g = ng % groups;
+        const int64_t c0 = g * c_per_g;
+        const auto lid = static_cast<int64_t>(it.get_local_id(0));
+        const auto stride = static_cast<int64_t>(wg);
+        const float* gx = x + (batch * c + c0) * spatial;
+        float* gy = y + (batch * c + c0) * spatial;
+        float sum = 0.0f;
+        for (int64_t i = lid; i < group_elems; i += stride) sum += gx[i];
+        const float mean =
+            sycl::reduce_over_group(it.get_group(), sum, sycl::plus<float>()) / static_cast<float>(group_elems);
+        float sq = 0.0f;
+        for (int64_t i = lid; i < group_elems; i += stride) {
+            const float d = gx[i] - mean;
+            sq += d * d;
+        }
+        const float var =
+            sycl::reduce_over_group(it.get_group(), sq, sycl::plus<float>()) / static_cast<float>(group_elems);
+        const float inv = 1.0f / sycl::sqrt(var + eps);
+        for (int64_t i = lid; i < group_elems; i += stride) {
+            const int64_t ch = c0 + i / spatial;
+            gy[i] = (gx[i] - mean) * inv * w[ch] + b[ch];
+        }
+    });
+}
+
 void l2_clip(sycl::queue& q, const float* x, float* y, int64_t rows, int64_t width, float threshold, float eps) {
     const size_t wg = width >= 1024 ? 512 : (width >= 256 ? 256 : (width >= 128 ? 128 : (width >= 32 ? 32 : 16)));
     syclex::nd_launch(q, sycl::nd_range<1>(static_cast<size_t>(rows) * wg, wg), [=](sycl::nd_item<1> it) {

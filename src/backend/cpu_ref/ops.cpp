@@ -778,6 +778,47 @@ HostTensor layer_norm(const HostTensor& x, const HostTensor* weight, const HostT
     return out;
 }
 
+HostTensor group_norm(const HostTensor& x, const HostTensor& weight, const HostTensor& bias, int num_groups, float eps) {
+    check_f32(x, "group_norm x");
+    check_f32(weight, "group_norm weight");
+    check_f32(bias, "group_norm bias");
+    XS_CHECK(x.rank() == 4 && num_groups >= 1 && x.dim(1) % num_groups == 0, "group_norm: invalid shape ",
+             dims_to_string(x.shape()), " for groups=", num_groups);
+    const int64_t n = x.dim(0), c = x.dim(1), spatial = x.dim(2) * x.dim(3);
+    const int64_t c_per_g = c / num_groups;
+    const int64_t group_elems = c_per_g * spatial;
+    HostTensor out(DType::F32, x.shape());
+    const float* xp = x.data<float>();
+    const float* wp = weight.data<float>();
+    const float* bp = bias.data<float>();
+    float* op = out.data<float>();
+    for (int64_t b = 0; b < n; ++b) {
+        for (int64_t g = 0; g < num_groups; ++g) {
+            const int64_t c0 = g * c_per_g;
+            const float* gx = xp + (b * c + c0) * spatial;
+            double mean = 0.0;
+            for (int64_t i = 0; i < group_elems; ++i) mean += gx[i];
+            mean /= static_cast<double>(group_elems);
+            double var = 0.0;
+            for (int64_t i = 0; i < group_elems; ++i) {
+                const double d = gx[i] - mean;
+                var += d * d;
+            }
+            const double inv = 1.0 / std::sqrt(var / static_cast<double>(group_elems) + eps);
+            for (int64_t ci = 0; ci < c_per_g; ++ci) {
+                const int64_t ch = c0 + ci;
+                const double w = wp[ch], bv = bp[ch];
+                const float* in = xp + (b * c + ch) * spatial;
+                float* o = op + (b * c + ch) * spatial;
+                for (int64_t s = 0; s < spatial; ++s) {
+                    o[s] = static_cast<float>((in[s] - mean) * inv * w + bv);
+                }
+            }
+        }
+    }
+    return out;
+}
+
 HostTensor concat(const std::vector<HostTensor>& parts, int axis) {
     Dims shape = parts[0].shape();
     shape[static_cast<size_t>(axis)] = 0;

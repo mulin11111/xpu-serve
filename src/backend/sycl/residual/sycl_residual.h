@@ -52,6 +52,9 @@ void rms_norm_strided(sycl::queue& q, const float* x, const float* w, Y* y, int6
 template <typename Y>
 void layer_norm(sycl::queue& q, const float* x, const float* shift, const float* w, const float* b, Y* y, int64_t rows,
                 int64_t width, float eps);
+// GroupNorm over [N, C, spatial] with `groups` dividing C and affine w[C], b[C] (f32 -> f32).
+void group_norm(sycl::queue& q, const float* x, const float* w, const float* b, float* y, int64_t n, int64_t c,
+                int64_t spatial, int64_t groups, float eps);
 
 // Fused per-row InstanceNorm / AdaIN1d with optional trailing activation over [rows, width] f32 -> f32:
 //   u = (x[r, i] - mean_r) / sqrt(var_r + eps) * scale[r] + bias[r]

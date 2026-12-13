@@ -221,7 +221,7 @@ Selection select_files(const RepoListing& l, const HubSpec& spec, FileRole role)
     for (const RepoFile& f : l.files) {
         const std::string base = basename(f.path);
         const std::string top = top_folder(f.path);
-        if (base == ".gitattributes" || base == ".gitignore") continue;
+        if (base == ".gitattributes" || base == ".gitignore" || base == "fp8_scales.safetensors") continue;
         // Native PyTorch files read directly: Fish Audio's codec.pth, Kokoro's checkpoint and voices/*.pt.
         const bool read_natively =
             f.path == "codec.pth" ||

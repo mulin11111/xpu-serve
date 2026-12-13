@@ -76,6 +76,7 @@ HostTensor sample(const HostTensor& logits, const HostTensor& draws);
 std::vector<HostTensor> candidates(const HostTensor& logits, const HostTensor& draws, int64_t k);
 HostTensor reduce_sum(const HostTensor& x, int axis);
 HostTensor layer_norm(const HostTensor& x, const HostTensor* weight, const HostTensor* bias, float eps);
+HostTensor group_norm(const HostTensor& x, const HostTensor& weight, const HostTensor& bias, int num_groups, float eps);
 HostTensor leaky_relu(const HostTensor& x, float negative_slope);
 HostTensor bilstm(ThreadPool& pool, const HostTensor& x, const HostTensor& w_ih, const HostTensor& w_hh,
                   const HostTensor& b_ih, const HostTensor& b_hh, const HostTensor& w_ih_r, const HostTensor& w_hh_r,

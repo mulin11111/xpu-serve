@@ -136,13 +136,30 @@ struct GenerateResult {
 // Adds `more` (another generation's) to `total`.
 void accumulate(GenerateStats& total, const GenerateStats& more);
 
+// A timed word or segment from forced alignment (OpenAI verbose_json / srt / vtt).
+struct TimedWord {
+    std::string word;
+    double start = 0.0;  // seconds
+    double end = 0.0;    // seconds
+};
+
+struct TimedSegment {
+    int id = 0;
+    double start = 0.0;  // seconds
+    double end = 0.0;    // seconds
+    std::string text;
+};
+
 // A speech recognition request (OpenAI's /v1/audio/transcriptions).
 struct TranscriptionRequest {
     audio::Audio clip;              // decoded, at its own sample rate
     std::string language;           // an ISO 639-1 code or a language name; empty: the model detects it
     std::string prompt;             // context for the model (names, terms): its system turn
+    std::string transcript_mode;    // "verbatim" (default) or "clean" (Cohere Transcribe 2.0)
     SamplingParams sampling;
     std::optional<int> max_tokens;  // per piece of audio; nullopt: the model's (Transcription::max_reply_tokens)
+    bool want_word_timestamps = false;
+    bool want_segment_timestamps = false;
 };
 
 struct TranscriptionResult {
@@ -152,6 +169,9 @@ struct TranscriptionResult {
     std::string language;  // as the model names it; pieces in other languages are listed in order, comma-separated
     double seconds = 0;    // of audio
     int pieces = 0;        // long audio is transcribed in pieces
+    double align_ms = 0;   // time in alignment head + forced alignment DP (when timestamps requested)
+    std::vector<TimedWord> words;
+    std::vector<TimedSegment> segments;
     GenerateStats stats;   // summed over the pieces
 };
 
