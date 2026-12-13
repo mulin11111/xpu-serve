@@ -1,6 +1,6 @@
 # Kernel Lab — Track A (`sycl-bench`) Leaderboard
 
-- **Generated**: 2026-12-12T19:59:55 | **Target**: `Intel Arc Pro B60` (`arc-pro-b60`)
+- **Generated**: 2026-12-12T20:42:32 | **Target**: `Intel Arc Pro B60` (`arc-pro-b60`)
 - **Deterministic SOTA-Normalized Scoring**: Recomputed from immutable raw `gmean_us` in `runs_summary.json` against each kernel's current 100-pt ceiling `T_best = min(ref_tuned, fastest valid Track A run)`.
   - Fail compile/correctness: `0.00`
   - Pass correctness, slower than `ref_naive`: `10 + 10 * (T_naive / T_cand)` → `(10, 20)`
@@ -32,7 +32,7 @@
 | `k19_flash256_attention` | L3 | TFLOPS | 237481.58 us (0.1) | 21637.43 us (1.6) | 895.58 us (39.5) | **21637.43 us** (1.6) | [`openai/gpt-6.3-astra:high` (TB, 904.84 us)](champions/k19_flash256_attention/best_candidate.cpp) |
 | `k20_paged_attention_d256` | L3 | GB/s | 24408.93 us (2.4) | 1910.69 us (30.8) | 190.43 us (309.3) | **1910.69 us** (30.8) | — |
 | `k21_gdn_scan` | L3 | GB/s | 53276.92 us (1.3) | 11455.48 us (6.2) | 812.81 us (87.1) | **11455.48 us** (6.2) | — |
-| `k22_dflash_selector` | L2 | GB/s | 89.42 us (13.3) | 21.25 us (55.8) | 29.28 us (40.5) | **21.25 us** (55.8) | [`github-copilot/gemini-4-neon:high` (TB, 6.68 us)](champions/k22_dflash_selector/best_candidate.cpp) |
+| `k22_dflash_selector` | L2 | GB/s | 89.42 us (13.3) | 21.25 us (55.8) | 29.28 us (40.5) | **21.25 us** (55.8) | [`github-copilot/gemini-4-neon:high` (TB, 5.80 us)](champions/k22_dflash_selector/best_candidate.cpp) |
 | `k23_xmx_gemv_verify` | L3 | GB/s | 1906.50 us (7.2) | 520.10 us (26.5) | 49.75 us (277.4) | **520.10 us** (26.5) | — |
 | `k24_two_stage_head` | L3 | GB/s | 2997.34 us (106.9) | 1124.33 us (285.0) | 903.41 us (354.7) | **1124.33 us** (285.0) | — |
 
@@ -337,4 +337,5 @@
 | `k22_dflash_selector` | — | `opencode-go/qwen4-max:max` | `ref` | 3 | R1:FAIL → R2:FAIL → R3:34.3us | **34.29** | 34.6 GB/s | no |
 | `k22_dflash_selector` | — | `github-copilot/gemini-4-neon:high` | `ref` | 5 | R1:11.3us → R2:14.4us → R3:6.7us → R4:FAIL → R5:FAIL | **6.68** | 177.6 GB/s | **YES!** |
 | `k22_dflash_selector` | — | `openai/gpt-6.3-astra:high` | `ref` | 3 | R1:7.2us → R2:8.2us → R3:8.5us | **7.16** | 165.6 GB/s | **YES!** |
+| `k22_dflash_selector` | — | `github-copilot/gemini-4-neon:high` | `champion` | 5 | R1:12.0us → R2:5.8us → R3:FAIL → R4:FAIL → R5:6.3us | **5.80** | 204.4 GB/s | **YES!** |
 

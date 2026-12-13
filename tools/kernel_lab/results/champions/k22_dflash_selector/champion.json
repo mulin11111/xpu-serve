@@ -1,10 +1,10 @@
 {
   "kernel": "k22_dflash_selector",
   "track": "B",
-  "run_id": "tb_k22_dflash_selector_github-copilot-gemini-4-neon-high_20261212-190314",
+  "run_id": "tb_k22_dflash_selector_github-copilot-gemini-4-neon-high_20261212-200434",
   "model": "github-copilot/gemini-4-neon:high",
-  "timestamp": "2026-12-12T19:44:15",
-  "gmean_us": 6.679,
+  "timestamp": "2026-12-12T20:41:49",
+  "gmean_us": 5.801,
   "eval": {
     "device": "Intel(R) Arc(TM) Pro B60 Graphics",
     "stage": "done",
@@ -16,8 +16,8 @@
         "desc": "n=3,k=5,r=96,V=512",
         "timed": false,
         "ok": true,
-        "max_abs": 0.0001,
-        "max_rel": 0.0034,
+        "max_abs": 0.0002,
+        "max_rel": 0.0083,
         "bad_count": 0,
         "fail_msg": "",
         "us": 0.0,
@@ -31,7 +31,7 @@
         "timed": false,
         "ok": true,
         "max_abs": 0.0002,
-        "max_rel": 0.0145,
+        "max_rel": 0.0182,
         "bad_count": 0,
         "fail_msg": "",
         "us": 0.0,
@@ -44,8 +44,8 @@
         "desc": "n=5,k=13,r=320,V=2048",
         "timed": false,
         "ok": true,
-        "max_abs": 0.0003,
-        "max_rel": 0.3356,
+        "max_abs": 0.0004,
+        "max_rel": 0.0856,
         "bad_count": 0,
         "fail_msg": "",
         "us": 0.0,
@@ -59,69 +59,69 @@
         "timed": true,
         "ok": true,
         "max_abs": 0.0004,
-        "max_rel": 17.1377,
+        "max_rel": 28.5074,
         "bad_count": 0,
         "fail_msg": "",
-        "us": 4.5046,
-        "jitter_pct": 0.8602,
-        "throughput": 65.9383,
-        "effective_gbs": 65.9383
+        "us": 4.2972,
+        "jitter_pct": 2.1502,
+        "throughput": 69.1204,
+        "effective_gbs": 69.1204
       },
       {
         "tag": "dflash_n32_k16_r512",
         "desc": "n=32,k=16,r=512,V=32768",
         "timed": true,
         "ok": true,
-        "max_abs": 0.0005,
-        "max_rel": 0.5634,
+        "max_abs": 0.0006,
+        "max_rel": 0.7222,
         "bad_count": 0,
         "fail_msg": "",
-        "us": 5.5131,
-        "jitter_pct": 3.2305,
-        "throughput": 208.7815,
-        "effective_gbs": 208.7815
+        "us": 6.5523,
+        "jitter_pct": 0.8409,
+        "throughput": 175.6687,
+        "effective_gbs": 175.6687
       },
       {
         "tag": "dflash_n32_k32_r256",
         "desc": "n=32,k=32,r=256,V=32768",
         "timed": true,
         "ok": true,
-        "max_abs": 0.0003,
-        "max_rel": 1.1935,
+        "max_abs": 0.0005,
+        "max_rel": 1.5764,
         "bad_count": 0,
         "fail_msg": "",
-        "us": 8.1963,
-        "jitter_pct": 1.2465,
-        "throughput": 148.9381,
-        "effective_gbs": 148.9381
+        "us": 5.3069,
+        "jitter_pct": 2.1312,
+        "throughput": 230.0266,
+        "effective_gbs": 230.0266
       },
       {
         "tag": "dflash_n64_k16_r512",
         "desc": "n=64,k=16,r=512,V=65536",
         "timed": true,
         "ok": true,
-        "max_abs": 0.0004,
-        "max_rel": 1.2782,
+        "max_abs": 0.0006,
+        "max_rel": 1.3907,
         "bad_count": 0,
         "fail_msg": "",
-        "us": 6.4111,
-        "jitter_pct": 0.8095,
-        "throughput": 359.07,
-        "effective_gbs": 359.07
+        "us": 4.5374,
+        "jitter_pct": 2.9565,
+        "throughput": 507.3425,
+        "effective_gbs": 507.3425
       },
       {
         "tag": "dflash_n64_k32_r256",
         "desc": "n=64,k=32,r=256,V=65536",
         "timed": true,
         "ok": true,
-        "max_abs": 0.0003,
-        "max_rel": 3.1629,
+        "max_abs": 0.0005,
+        "max_rel": 7.0273,
         "bad_count": 0,
         "fail_msg": "",
-        "us": 10.1836,
-        "jitter_pct": 1.3114,
-        "throughput": 239.7341,
-        "effective_gbs": 239.7341
+        "us": 9.6861,
+        "jitter_pct": 10.3412,
+        "throughput": 252.0474,
+        "effective_gbs": 252.0474
       }
     ]
   },
@@ -130,15 +130,15 @@
       "round": 1,
       "compile_ok": true,
       "all_correct": true,
-      "gmean_us": 11.275,
-      "throughput": 105.18,
+      "gmean_us": 11.996,
+      "throughput": 98.86,
       "tokens": {
-        "input": 4146,
-        "output": 51273,
-        "reasoning": 44826,
+        "input": 9196,
+        "output": 60202,
+        "reasoning": 51036,
         "cacheRead": 0,
-        "total": 55419,
-        "cost": 0.7815
+        "total": 69398,
+        "cost": 0.9306
       },
       "error_short": ""
     },
@@ -146,33 +146,33 @@
       "round": 2,
       "compile_ok": true,
       "all_correct": true,
-      "gmean_us": 14.413,
-      "throughput": 82.28,
+      "gmean_us": 5.801,
+      "throughput": 204.44,
       "tokens": {
-        "input": 9947,
-        "output": 60931,
-        "reasoning": 52031,
+        "input": 12663,
+        "output": 51504,
+        "reasoning": 44632,
         "cacheRead": 0,
-        "total": 70878,
-        "cost": 0.9438
+        "total": 64167,
+        "cost": 0.8105
       },
       "error_short": ""
     },
     {
       "round": 3,
-      "compile_ok": true,
-      "all_correct": true,
-      "gmean_us": 6.679,
-      "throughput": 177.56,
+      "compile_ok": false,
+      "all_correct": false,
+      "gmean_us": 0.0,
+      "throughput": 0.0,
       "tokens": {
-        "input": 9977,
-        "output": 59157,
-        "reasoning": 52841,
+        "input": 10399,
+        "output": 65536,
+        "reasoning": 61315,
         "cacheRead": 0,
-        "total": 69134,
-        "cost": 0.9173
+        "total": 75935,
+        "cost": 1.0142
       },
-      "error_short": ""
+      "error_short": "No <code>...</code> block found in model response."
     },
     {
       "round": 4,
@@ -181,30 +181,30 @@
       "gmean_us": 0.0,
       "throughput": 0.0,
       "tokens": {
-        "input": 9877,
+        "input": 9899,
         "output": 65536,
-        "reasoning": 60489,
+        "reasoning": 61780,
         "cacheRead": 0,
-        "total": 75413,
+        "total": 75435,
         "cost": 1.0127
       },
       "error_short": "No <code>...</code> block found in model response."
     },
     {
       "round": 5,
-      "compile_ok": false,
-      "all_correct": false,
-      "gmean_us": 0.0,
-      "throughput": 0.0,
+      "compile_ok": true,
+      "all_correct": true,
+      "gmean_us": 6.3,
+      "throughput": 188.25,
       "tokens": {
-        "input": 9377,
-        "output": 65536,
-        "reasoning": 62183,
+        "input": 9927,
+        "output": 58271,
+        "reasoning": 48805,
         "cacheRead": 0,
-        "total": 74913,
-        "cost": 1.0112
+        "total": 68198,
+        "cost": 0.9038
       },
-      "error_short": "No <code>...</code> block found in model response."
+      "error_short": ""
     }
   ]
 }

@@ -9,29 +9,36 @@
 namespace {
 
 constexpr int kSg = 16;
-constexpr int kBK = 64;  // 64 FP16s = 128B per row = 1 uint2 load per lane
+constexpr int kBk = 32;
 
-inline sycl::uint2 pack_scaled_u2(sycl::uint2 raw, sycl::float4 h4) {
-    klab_xmx::h2_v s0 = sycl::bit_cast<klab_xmx::h2_v>(raw.x());
-    klab_xmx::h2_v s1 = sycl::bit_cast<klab_xmx::h2_v>(raw.y());
-    klab_xmx::h2_v o0, o1;
-    o0[0] = static_cast<_Float16>(static_cast<float>(s0[0]) * h4.x());
-    o0[1] = static_cast<_Float16>(static_cast<float>(s0[1]) * h4.y());
-    o1[0] = static_cast<_Float16>(static_cast<float>(s1[0]) * h4.z());
-    o1[1] = static_cast<_Float16>(static_cast<float>(s1[1]) * h4.w());
-    return sycl::uint2(sycl::bit_cast<uint32_t>(o0), sycl::bit_cast<uint32_t>(o1));
+inline uint32_t pack_scaled_u1_hf(uint32_t raw, klab_xmx::h2_v h2_hf) {
+    klab_xmx::h2_v s0 = sycl::bit_cast<klab_xmx::h2_v>(raw) * h2_hf;
+    return sycl::bit_cast<uint32_t>(s0);
 }
 
-// Cooperative 2D-sub-group + Split-K XMX kernel (1 WG per token position i):
-// - Each K-slice sg_k in [0, SG_K) is shared by TEAM_SG = SG_M * SG_N subgroups.
-// - Each subgroup in the team cooperatively loads 8 rows of pred and 8 rows of succ
-//   using 128B coalesced uint2 loads (16 back-to-back loads issued in one burst).
-// - pred is staged in a_slm (linear), hidden*succ in XOR-swizzled b_slm (0 bank conflicts
-//   on both uint2 write and transposed uint2 DPAS read).
-// - Each subgroup computes an (M_TILES*8) x 16 output tile (<= 16 GRFs of accumulators),
-//   guaranteeing small-GRF mode, zero spills, and 100% Xe-core occupancy.
-template <int SG_M, int SG_N, int SG_K, int M_TILES>
-void launch_coop_xmx(
+inline uint32_t block_load_u32(const sycl::half* p, int lane) {
+#ifdef __SYCL_DEVICE_ONLY__
+    return __builtin_IB_simd_block_read_1_global(
+        reinterpret_cast<const unsigned*>(p));
+#else
+    return reinterpret_cast<const uint32_t*>(p)[lane];
+#endif
+}
+
+// Zero-a_slm, 1D-block-read XMX kernel (BK = 32):
+// - Eliminates a_slm completely via even/odd d-permutation across DPAS steps:
+//   each lane loads (d = 2*l, 2*l+1) of pred directly into registers via uniform
+//   64B 1D subgroup block reads, and feeds lo16/hi16 straight into fdpas_8_8.
+// - Only succ * hidden is transposed through a conflict-free XOR-swizzled b_slm
+//   (halving SLM footprint and eliminating all A SLM writes and 16-bit SLM reads).
+// - Issues succ loads before pred loads so succ scaling + b_slm transpose overlap
+//   with pred DRAM return latency.
+// - Supports SG_K up to 16 (512 elements/step) to double active subgroups and
+//   eliminate serialized multi-burst stalls on r = 512 shapes.
+// - SINGLE_STEP specialization removes K-loop control and extra subgroup barriers
+//   for all r <= SG_K * 32 shapes.
+template <int TILE_M, int TILE_N, int SG_K, bool SINGLE_STEP>
+void launch_zero_aslm_xmx(
     sycl::queue& q,
     const float* unary,
     const int32_t* cand,
@@ -43,23 +50,26 @@ void launch_coop_xmx(
     int n,
     int k,
     int r,
-    bool aligned_fast) {
-    constexpr int TEAM_SG = SG_M * SG_N;
-    constexpr int TOTAL_SG = SG_K * TEAM_SG;
-    constexpr int K_PAD = TEAM_SG * 8;       // 8, 16, or 32 (>= k)
-    constexpr int N_PAD = SG_N * 16;         // 16 or 32 (>= k)
-    constexpr int ROW_U2 = kBK / 4;          // 16 uint2s (128B) per row
-    constexpr int SLICE_U2 = 2 * K_PAD * ROW_U2;
+    bool aligned_block_32) {
+    static_assert(TILE_M == 8 || TILE_M == 16);
+    static_assert(TILE_N == 8 || TILE_N == 16);
+    static_assert(SG_K == 1 || SG_K == 4 || SG_K == 8 || SG_K == 16);
 
-    const size_t total_wgs = static_cast<size_t>(n);
-    const size_t wg_size = static_cast<size_t>(TOTAL_SG) * kSg;
+    constexpr int M_TILES = TILE_M / 8;
+    constexpr int ROW_U2 = kBk / 4;         // 8 uint2 = 64 bytes per row
+    constexpr int SLICE_U2 = TILE_N * ROW_U2;
 
-    const size_t ab_slm_u2 = static_cast<size_t>(SG_K) * SLICE_U2;
-    const size_t red_slm_u2 =
-        (SG_K > 1)
-            ? (static_cast<size_t>(SG_K) * static_cast<size_t>(k) * (N_PAD / 2))
-            : size_t(1);
-    const size_t slm_u2_count = std::max(ab_slm_u2, red_slm_u2);
+    const int wg_m = (k + TILE_M - 1) / TILE_M;
+    const int wg_n = (k + TILE_N - 1) / TILE_N;
+    const int tiles_per_i = wg_m * wg_n;
+
+    const size_t total_wgs = static_cast<size_t>(n) * static_cast<size_t>(tiles_per_i);
+    const size_t wg_size = static_cast<size_t>(SG_K) * kSg;
+
+    const size_t b_slm_u2_count = static_cast<size_t>(SG_K) * SLICE_U2;
+    const size_t red_slm_u2_count =
+        (SG_K > 1) ? (static_cast<size_t>(SG_K) * static_cast<size_t>(TILE_M) * 8u) : size_t(0);
+    const size_t slm_u2_count = b_slm_u2_count + red_slm_u2_count;
 
     q.submit([&](sycl::handler& h) {
         sycl::local_accessor<sycl::uint2, 1> slm(sycl::range<1>(slm_u2_count), h);
@@ -68,51 +78,62 @@ void launch_coop_xmx(
             [=](sycl::nd_item<1> it) [[sycl::reqd_sub_group_size(kSg)]] {
                 auto sg = it.get_sub_group();
                 const int lane = static_cast<int>(sg.get_local_linear_id());
-                const int sg_id = static_cast<int>(sg.get_group_linear_id());
-                const int i = static_cast<int>(it.get_group(0));
+                const int sg_k = static_cast<int>(sg.get_group_linear_id());
+                const int wg_id = static_cast<int>(it.get_group(0));
 
-                const int sg_k = sg_id / TEAM_SG;
-                const int tid = sg_id - sg_k * TEAM_SG;
-                const int sg_m = tid / SG_N;
-                const int sg_n = tid - sg_m * SG_N;
+                int i, tm, tn;
+                if (tiles_per_i == 1) {
+                    i = wg_id;
+                    tm = 0;
+                    tn = 0;
+                } else if (tiles_per_i == 2) {
+                    i = wg_id >> 1;
+                    if (wg_n == 1) {
+                        tm = wg_id & 1;
+                        tn = 0;
+                    } else {
+                        tm = 0;
+                        tn = wg_id & 1;
+                    }
+                } else {
+                    i = wg_id >> 2;
+                    tm = (wg_id >> 1) & 1;
+                    tn = wg_id & 1;
+                }
+
+                const int j_base = tm * TILE_M;
+                const int c_base = tn * TILE_N;
+                const int c_col = c_base + lane;
 
                 const int32_t* sender_row =
                     (i == 0) ? anchor : (cand + static_cast<size_t>(i - 1) * k);
                 const int32_t* cand_row = cand + static_cast<size_t>(i) * k;
                 const float* hr = hidden + static_cast<size_t>(i) * r;
 
-                const int row_base = tid * 8;
-                const sycl::half* my_pred_ptr[8];
-                const sycl::half* my_succ_ptr[8];
-                if (row_base + 8 <= k) {
-                    #pragma unroll
-                    for (int m = 0; m < 8; ++m) {
-                        my_pred_ptr[m] =
-                            pred + static_cast<size_t>(sender_row[row_base + m]) * r;
-                        my_succ_ptr[m] =
-                            succ + static_cast<size_t>(cand_row[row_base + m]) * r;
-                    }
-                } else {
-                    #pragma unroll
-                    for (int m = 0; m < 8; ++m) {
-                        const int row = row_base + m;
-                        if (row < k) {
-                            my_pred_ptr[m] =
-                                pred + static_cast<size_t>(sender_row[row]) * r;
-                            my_succ_ptr[m] =
-                                succ + static_cast<size_t>(cand_row[row]) * r;
-                        } else {
-                            my_pred_ptr[m] = nullptr;
-                            my_succ_ptr[m] = nullptr;
-                        }
-                    }
-                }
+                const int my_j = j_base + lane;
+                const size_t my_pred_off =
+                    (lane < TILE_M && my_j < k)
+                        ? static_cast<size_t>(sender_row[my_j]) * static_cast<size_t>(r)
+                        : size_t(0);
+                const int my_c = c_base + lane;
+                const size_t my_succ_off =
+                    (lane < TILE_N && my_c < k)
+                        ? static_cast<size_t>(cand_row[my_c]) * static_cast<size_t>(r)
+                        : size_t(0);
+
+                // Precompute row byte addresses at this subgroup's starting d0 = sg_k * 32.
+                const size_t d0_init = static_cast<size_t>(sg_k * kBk);
+                const uintptr_t my_pred_addr =
+                    reinterpret_cast<uintptr_t>(pred) +
+                    (my_pred_off + d0_init) * sizeof(sycl::half);
+                const uintptr_t my_succ_addr =
+                    reinterpret_cast<uintptr_t>(succ) +
+                    (my_succ_off + d0_init) * sizeof(sycl::half);
 
                 sycl::uint2* slm_base =
                     slm.template get_multi_ptr<sycl::access::decorated::no>().get();
-                sycl::uint2* a_slm_u2 = slm_base + sg_k * SLICE_U2;
-                sycl::uint2* b_slm_u2 = a_slm_u2 + K_PAD * ROW_U2;
-                const short* a_slm_h = reinterpret_cast<const short*>(a_slm_u2);
+                sycl::uint2* b_slm_u2 = slm_base + sg_k * SLICE_U2;
+                uint32_t* b_slm_u1 = reinterpret_cast<uint32_t*>(b_slm_u2);
 
                 klab_xmx::float8_v acc[M_TILES];
                 #pragma unroll
@@ -121,176 +142,191 @@ void launch_coop_xmx(
                         0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
                 }
 
-                const int c_col = sg_n * 16 + lane;
-                const int j_sg_base = sg_m * (M_TILES * 8);
-                const int k_stride = SG_K * kBK;
+                constexpr int k_stride = SG_K * kBk;
+                using lid_t = sycl::sub_group::linear_id_type;
 
-                // Uniform loop over K so all subgroups execute barriers identically.
-                for (int d_base = 0; d_base < r; d_base += k_stride) {
-                    const int d0 = d_base + sg_k * kBK;
-                    if (d0 < r) {
-                        if (aligned_fast && (d0 + kBK <= r)) {
-                            const sycl::float4 h4 =
-                                reinterpret_cast<const sycl::float4*>(hr + d0)[lane];
+                auto process_k_slice = [&](int d0, int d0_delta) {
+                    uint32_t p_buf[TILE_M];
 
-                            sycl::uint2 p_buf[8];
-                            sycl::uint2 s_buf[8];
+                    if (aligned_block_32 && (d0 + kBk <= r)) {
+                        const sycl::float2 h2 =
+                            reinterpret_cast<const sycl::float2*>(hr + d0)[lane];
+                        const klab_xmx::h2_v h2_hf = {
+                            static_cast<_Float16>(h2.x()),
+                            static_cast<_Float16>(h2.y())};
 
-                            if (row_base + 8 <= k) {
-                                // Issue all 16 128B global loads back-to-back for max MLP.
-                                #pragma unroll
-                                for (int m = 0; m < 8; ++m) {
-                                    p_buf[m] = reinterpret_cast<const sycl::uint2*>(
-                                        my_pred_ptr[m] + d0)[lane];
-                                }
-                                #pragma unroll
-                                for (int m = 0; m < 8; ++m) {
-                                    s_buf[m] = reinterpret_cast<const sycl::uint2*>(
-                                        my_succ_ptr[m] + d0)[lane];
-                                }
+                        uint32_t s_buf[TILE_N];
 
-                                // Store pred to a_slm first (independent of h4 & s_buf).
-                                #pragma unroll
-                                for (int m = 0; m < 8; ++m) {
-                                    a_slm_u2[(row_base + m) * ROW_U2 + lane] = p_buf[m];
-                                }
-                                // Scale succ by h4 and store to XOR-swizzled b_slm.
-                                #pragma unroll
-                                for (int m = 0; m < 8; ++m) {
-                                    const int row = row_base + m;
-                                    b_slm_u2[row * ROW_U2 + (lane ^ (row & 15))] =
-                                        pack_scaled_u2(s_buf[m], h4);
-                                }
-                            } else {
-                                #pragma unroll
-                                for (int m = 0; m < 8; ++m) {
-                                    if (row_base + m < k) {
-                                        p_buf[m] = reinterpret_cast<const sycl::uint2*>(
-                                            my_pred_ptr[m] + d0)[lane];
-                                    }
-                                }
-                                #pragma unroll
-                                for (int m = 0; m < 8; ++m) {
-                                    if (row_base + m < k) {
-                                        s_buf[m] = reinterpret_cast<const sycl::uint2*>(
-                                            my_succ_ptr[m] + d0)[lane];
-                                    }
-                                }
-                                #pragma unroll
-                                for (int m = 0; m < 8; ++m) {
-                                    const int row = row_base + m;
-                                    if (row < k) {
-                                        a_slm_u2[row * ROW_U2 + lane] = p_buf[m];
-                                    }
-                                }
-                                #pragma unroll
-                                for (int m = 0; m < 8; ++m) {
-                                    const int row = row_base + m;
-                                    if (row < k) {
-                                        b_slm_u2[row * ROW_U2 + (lane ^ (row & 15))] =
-                                            pack_scaled_u2(s_buf[m], h4);
-                                    }
-                                }
+                        // Issue succ 1D block reads first so scaling & b_slm write overlap with pred return.
+                        if (c_base + TILE_N <= k) {
+                            #pragma unroll
+                            for (int m = 0; m < TILE_N; ++m) {
+                                const uintptr_t addr = sycl::group_broadcast(
+                                    sg, my_succ_addr, static_cast<lid_t>(m));
+                                s_buf[m] = block_load_u32(
+                                    reinterpret_cast<const sycl::half*>(addr) + d0_delta, lane);
                             }
                         } else {
-                            // Safe tail / unaligned path (handles odd r and any alignment).
-                            const int d_q = d0 + 4 * lane;
-                            const float h0 = (d_q + 0 < r) ? hr[d_q + 0] : 0.0f;
-                            const float h1 = (d_q + 1 < r) ? hr[d_q + 1] : 0.0f;
-                            const float h2 = (d_q + 2 < r) ? hr[d_q + 2] : 0.0f;
-                            const float h3 = (d_q + 3 < r) ? hr[d_q + 3] : 0.0f;
+                            #pragma unroll
+                            for (int m = 0; m < TILE_N; ++m) {
+                                if (c_base + m < k) {
+                                    const uintptr_t addr = sycl::group_broadcast(
+                                        sg, my_succ_addr, static_cast<lid_t>(m));
+                                    s_buf[m] = block_load_u32(
+                                        reinterpret_cast<const sycl::half*>(addr) + d0_delta, lane);
+                                }
+                            }
+                        }
 
+                        // Issue pred 1D block reads directly into registers (zero a_slm!).
+                        if (j_base + TILE_M <= k) {
+                            #pragma unroll
+                            for (int m = 0; m < TILE_M; ++m) {
+                                const uintptr_t addr = sycl::group_broadcast(
+                                    sg, my_pred_addr, static_cast<lid_t>(m));
+                                p_buf[m] = block_load_u32(
+                                    reinterpret_cast<const sycl::half*>(addr) + d0_delta, lane);
+                            }
+                        } else {
+                            #pragma unroll
+                            for (int m = 0; m < TILE_M; ++m) {
+                                if (j_base + m < k) {
+                                    const uintptr_t addr = sycl::group_broadcast(
+                                        sg, my_pred_addr, static_cast<lid_t>(m));
+                                    p_buf[m] = block_load_u32(
+                                        reinterpret_cast<const sycl::half*>(addr) + d0_delta, lane);
+                                } else {
+                                    p_buf[m] = 0u;
+                                }
+                            }
+                        }
+
+                        // Scale succ by hidden and write conflict-free XOR-swizzled b_slm.
+                        if (c_base + TILE_N <= k) {
+                            #pragma unroll
+                            for (int m = 0; m < TILE_N; ++m) {
+                                const int sw = ((m >> 1) & 7) << 1;
+                                b_slm_u1[m * 16 + (lane ^ sw)] =
+                                    pack_scaled_u1_hf(s_buf[m], h2_hf);
+                            }
+                        } else {
+                            #pragma unroll
+                            for (int m = 0; m < TILE_N; ++m) {
+                                if (c_base + m < k) {
+                                    const int sw = ((m >> 1) & 7) << 1;
+                                    b_slm_u1[m * 16 + (lane ^ sw)] =
+                                        pack_scaled_u1_hf(s_buf[m], h2_hf);
+                                }
+                            }
+                        }
+                    } else {
+                        // Safe tail / unaligned path (handles odd r and arbitrary pointer alignment).
+                        const int d_q = d0 + 2 * lane;
+                        const float h0 = (d_q + 0 < r) ? hr[d_q + 0] : 0.0f;
+                        const float h1 = (d_q + 1 < r) ? hr[d_q + 1] : 0.0f;
+
+                        #pragma unroll
+                        for (int m = 0; m < TILE_N; ++m) {
+                            if (c_base + m < k) {
+                                const size_t off = sycl::group_broadcast(
+                                    sg, my_succ_off, static_cast<lid_t>(m));
+                                const sycl::half* sr = succ + off;
+                                klab_xmx::h2_v b0;
+                                b0[0] = (d_q + 0 < r)
+                                            ? static_cast<_Float16>(
+                                                  static_cast<float>(sr[d_q + 0]) * h0)
+                                            : static_cast<_Float16>(0.0f);
+                                b0[1] = (d_q + 1 < r)
+                                            ? static_cast<_Float16>(
+                                                  static_cast<float>(sr[d_q + 1]) * h1)
+                                            : static_cast<_Float16>(0.0f);
+                                const int sw = ((m >> 1) & 7) << 1;
+                                b_slm_u1[m * 16 + (lane ^ sw)] = sycl::bit_cast<uint32_t>(b0);
+                            }
+                        }
+
+                        #pragma unroll
+                        for (int m = 0; m < TILE_M; ++m) {
+                            if (j_base + m < k) {
+                                const size_t off = sycl::group_broadcast(
+                                    sg, my_pred_off, static_cast<lid_t>(m));
+                                const sycl::half* pr = pred + off;
+                                const uint32_t a0 =
+                                    (d_q + 0 < r) ? sycl::bit_cast<uint16_t>(pr[d_q + 0]) : 0u;
+                                const uint32_t a1 =
+                                    (d_q + 1 < r) ? sycl::bit_cast<uint16_t>(pr[d_q + 1]) : 0u;
+                                p_buf[m] = a0 | (a1 << 16);
+                            } else {
+                                p_buf[m] = 0u;
+                            }
+                        }
+                    }
+
+                    // Subgroup-only SLM fence (zero hardware WG barrier!).
+                    sycl::group_barrier(sg);
+
+                    // Read b_slm once (8 conflict-free uint2 reads) and unpack even/odd d pairs.
+                    klab_xmx::int8_v b_even, b_odd;
+                    if (c_col < k) {
+                        const sycl::uint2* b_row = b_slm_u2 + lane * ROW_U2;
+                        const int sw2 = (lane >> 1) & 7;
+                        #pragma unroll
+                        for (int u = 0; u < 8; ++u) {
+                            const sycl::uint2 v = b_row[u ^ sw2];
+                            const uint32_t vx = v.x();
+                            const uint32_t vy = v.y();
+                            b_even[u] = static_cast<int32_t>((vx & 0xFFFFu) | (vy << 16));
+                            b_odd[u] = static_cast<int32_t>((vx >> 16) | (vy & 0xFFFF0000u));
+                        }
+                    } else {
+                        b_even = klab_xmx::int8_v{0, 0, 0, 0, 0, 0, 0, 0};
+                        b_odd = klab_xmx::int8_v{0, 0, 0, 0, 0, 0, 0, 0};
+                    }
+
+                    // Interleave even-d DPAS across M_TILES, then odd-d DPAS across M_TILES
+                    // to hide DPAS accumulator RAW latency.
+                    #pragma unroll
+                    for (int mt = 0; mt < M_TILES; ++mt) {
+                        const int j_loc = mt * 8;
+                        if (j_base + j_loc < k) {
+                            klab_xmx::short8_v a_even;
                             #pragma unroll
                             for (int m = 0; m < 8; ++m) {
-                                const int row = row_base + m;
-                                if (row < k) {
-                                    const sycl::half* pr = my_pred_ptr[m];
-                                    const sycl::half* sr = my_succ_ptr[m];
-
-                                    const uint32_t a0_lo =
-                                        (d_q + 0 < r) ? sycl::bit_cast<uint16_t>(pr[d_q + 0]) : 0u;
-                                    const uint32_t a0_hi =
-                                        (d_q + 1 < r) ? sycl::bit_cast<uint16_t>(pr[d_q + 1]) : 0u;
-                                    const uint32_t a1_lo =
-                                        (d_q + 2 < r) ? sycl::bit_cast<uint16_t>(pr[d_q + 2]) : 0u;
-                                    const uint32_t a1_hi =
-                                        (d_q + 3 < r) ? sycl::bit_cast<uint16_t>(pr[d_q + 3]) : 0u;
-                                    a_slm_u2[row * ROW_U2 + lane] = sycl::uint2(
-                                        a0_lo | (a0_hi << 16), a1_lo | (a1_hi << 16));
-
-                                    klab_xmx::h2_v b0, b1;
-                                    b0[0] = (d_q + 0 < r)
-                                                ? static_cast<_Float16>(static_cast<float>(sr[d_q + 0]) * h0)
-                                                : static_cast<_Float16>(0.0f);
-                                    b0[1] = (d_q + 1 < r)
-                                                ? static_cast<_Float16>(static_cast<float>(sr[d_q + 1]) * h1)
-                                                : static_cast<_Float16>(0.0f);
-                                    b1[0] = (d_q + 2 < r)
-                                                ? static_cast<_Float16>(static_cast<float>(sr[d_q + 2]) * h2)
-                                                : static_cast<_Float16>(0.0f);
-                                    b1[1] = (d_q + 3 < r)
-                                                ? static_cast<_Float16>(static_cast<float>(sr[d_q + 3]) * h3)
-                                                : static_cast<_Float16>(0.0f);
-                                    b_slm_u2[row * ROW_U2 + (lane ^ (row & 15))] = sycl::uint2(
-                                        sycl::bit_cast<uint32_t>(b0), sycl::bit_cast<uint32_t>(b1));
-                                }
+                                a_even[m] = static_cast<short>(p_buf[j_loc + m]);
                             }
+                            #ifdef __SYCL_DEVICE_ONLY__
+                            acc[mt] = __builtin_IB_sub_group16_fdpas_f_f_hf_hf_8_8(
+                                acc[mt], a_even, b_even);
+                            #endif
                         }
                     }
-
-                    if constexpr (TEAM_SG > 1) {
-                        sycl::group_barrier(it.get_group());
-                    } else {
-                        sycl::group_barrier(sg);
-                    }
-
-                    if (d0 < r) {
-                        #pragma unroll
-                        for (int step = 0; step < 4; ++step) {
-                            klab_xmx::int8_v b_reg;
-                            if (c_col < k) {
-                                const sycl::uint2* b_row = b_slm_u2 + c_col * ROW_U2;
-                                #pragma unroll
-                                for (int u = 0; u < 4; ++u) {
-                                    const sycl::uint2 v = b_row[(step * 4 + u) ^ lane];
-                                    b_reg[2 * u + 0] = static_cast<int32_t>(v.x());
-                                    b_reg[2 * u + 1] = static_cast<int32_t>(v.y());
-                                }
-                            } else {
-                                b_reg = klab_xmx::int8_v{0, 0, 0, 0, 0, 0, 0, 0};
-                            }
-
+                    #pragma unroll
+                    for (int mt = 0; mt < M_TILES; ++mt) {
+                        const int j_loc = mt * 8;
+                        if (j_base + j_loc < k) {
+                            klab_xmx::short8_v a_odd;
                             #pragma unroll
-                            for (int mt = 0; mt < M_TILES; ++mt) {
-                                const int j_base = j_sg_base + mt * 8;
-                                if (j_base < k) {
-                                    klab_xmx::short8_v a_reg;
-                                    if (j_base + 8 <= k) {
-                                        #pragma unroll
-                                        for (int m = 0; m < 8; ++m) {
-                                            a_reg[m] = a_slm_h[(j_base + m) * kBK + step * 16 + lane];
-                                        }
-                                    } else {
-                                        #pragma unroll
-                                        for (int m = 0; m < 8; ++m) {
-                                            a_reg[m] = (j_base + m < k)
-                                                           ? a_slm_h[(j_base + m) * kBK + step * 16 + lane]
-                                                           : static_cast<short>(0);
-                                        }
-                                    }
-                                    #ifdef __SYCL_DEVICE_ONLY__
-                                    acc[mt] = __builtin_IB_sub_group16_fdpas_f_f_hf_hf_8_8(
-                                        acc[mt], a_reg, b_reg);
-                                    #endif
-                                }
+                            for (int m = 0; m < 8; ++m) {
+                                a_odd[m] = static_cast<short>(p_buf[j_loc + m] >> 16);
                             }
+                            #ifdef __SYCL_DEVICE_ONLY__
+                            acc[mt] = __builtin_IB_sub_group16_fdpas_f_f_hf_hf_8_8(
+                                acc[mt], a_odd, b_odd);
+                            #endif
                         }
                     }
+                };
 
-                    if (d_base + k_stride < r) {
-                        if constexpr (TEAM_SG > 1) {
-                            sycl::group_barrier(it.get_group());
-                        } else {
+                if constexpr (SINGLE_STEP) {
+                    const int d0 = sg_k * kBk;
+                    if (d0 < r) {
+                        process_k_slice(d0, 0);
+                    }
+                } else {
+                    for (int d0 = sg_k * kBk, d0_delta = 0; d0 < r;
+                         d0 += k_stride, d0_delta += k_stride) {
+                        process_k_slice(d0, d0_delta);
+                        if (d0 + k_stride < r) {
                             sycl::group_barrier(sg);
                         }
                     }
@@ -304,74 +340,113 @@ void launch_coop_xmx(
                         const float u = un[c_col];
                         #pragma unroll
                         for (int mt = 0; mt < M_TILES; ++mt) {
-                            const int j_base = j_sg_base + mt * 8;
-                            if (j_base < k) {
+                            const int j_loc = mt * 8;
+                            if (j_base + j_loc < k) {
                                 #pragma unroll
                                 for (int m = 0; m < 8; ++m) {
-                                    if (j_base + m < k) {
-                                        out_base[(j_base + m) * k + c_col] = u + acc[mt][m];
+                                    if (j_base + j_loc + m < k) {
+                                        out_base[(j_base + j_loc + m) * k + c_col] =
+                                            u + acc[mt][m];
                                     }
                                 }
                             }
                         }
                     }
                 } else {
-                    // Reuse SLM for bank-conflict-free cross-SG_K reduction.
-                    sycl::group_barrier(it.get_group());
-                    float* red_slm = reinterpret_cast<float*>(slm_base);
-                    const int mat_elems = k * N_PAD;
+                    // Non-aliased red_slm: write immediately with zero pre-barrier!
+                    float* red_slm = reinterpret_cast<float*>(slm_base + b_slm_u2_count);
+                    constexpr int MAT_ELEMS = TILE_M * 16;
 
                     if (c_col < k) {
-                        float* my_red = red_slm + sg_k * mat_elems;
+                        float* my_red = red_slm + sg_k * MAT_ELEMS;
                         #pragma unroll
                         for (int mt = 0; mt < M_TILES; ++mt) {
-                            const int j_base = j_sg_base + mt * 8;
-                            if (j_base < k) {
+                            const int j_loc = mt * 8;
+                            if (j_base + j_loc < k) {
                                 #pragma unroll
                                 for (int m = 0; m < 8; ++m) {
-                                    if (j_base + m < k) {
-                                        my_red[(j_base + m) * N_PAD + c_col] = acc[mt][m];
+                                    if (j_base + j_loc + m < k) {
+                                        my_red[(j_loc + m) * 16 + lane] = acc[mt][m];
                                     }
                                 }
                             }
                         }
                     }
 
+                    // The ONLY work-group barrier in the entire kernel.
                     sycl::group_barrier(it.get_group());
 
-                    const int total_chunks = k * SG_N;
-                    if constexpr (SG_N == 1) {
-                        if (lane < k) {
-                            const float u = un[lane];
-                            for (int j = sg_id; j < k; j += TOTAL_SG) {
-                                float sum = 0.0f;
-                                const int red_off = j * N_PAD + lane;
+                    const int rows_in_tile = sycl::min(TILE_M, k - j_base);
+                    if (sg_k < rows_in_tile && c_col < k) {
+                        const float u = un[c_col];
+                        for (int j_loc = sg_k; j_loc < rows_in_tile; j_loc += SG_K) {
+                            const int red_off = j_loc * 16 + lane;
+                            float sum = 0.0f;
+                            if constexpr (SG_K == 16) {
+                                float v[16];
                                 #pragma unroll
-                                for (int s = 0; s < SG_K; ++s) {
-                                    sum += red_slm[s * mat_elems + red_off];
+                                for (int s = 0; s < 16; ++s) {
+                                    v[s] = red_slm[s * MAT_ELEMS + red_off];
                                 }
-                                out_base[j * k + lane] = u + sum;
-                            }
-                        }
-                    } else {
-                        for (int chunk = sg_id; chunk < total_chunks; chunk += TOTAL_SG) {
-                            const int j = chunk / SG_N;
-                            const int nt = chunk - j * SG_N;
-                            const int col = nt * 16 + lane;
-                            if (col < k) {
-                                float sum = 0.0f;
-                                const int red_off = j * N_PAD + col;
+                                const float a0 = (v[0] + v[1]) + (v[2] + v[3]);
+                                const float a1 = (v[4] + v[5]) + (v[6] + v[7]);
+                                const float a2 = (v[8] + v[9]) + (v[10] + v[11]);
+                                const float a3 = (v[12] + v[13]) + (v[14] + v[15]);
+                                sum = (a0 + a1) + (a2 + a3);
+                            } else if constexpr (SG_K == 8) {
+                                float v[8];
                                 #pragma unroll
-                                for (int s = 0; s < SG_K; ++s) {
-                                    sum += red_slm[s * mat_elems + red_off];
+                                for (int s = 0; s < 8; ++s) {
+                                    v[s] = red_slm[s * MAT_ELEMS + red_off];
                                 }
-                                out_base[j * k + col] = un[col] + sum;
+                                sum = ((v[0] + v[1]) + (v[2] + v[3])) +
+                                      ((v[4] + v[5]) + (v[6] + v[7]));
+                            } else {
+                                float v[4];
+                                #pragma unroll
+                                for (int s = 0; s < 4; ++s) {
+                                    v[s] = red_slm[s * MAT_ELEMS + red_off];
+                                }
+                                sum = (v[0] + v[1]) + (v[2] + v[3]);
                             }
+                            out_base[(j_base + j_loc) * k + c_col] = u + sum;
                         }
                     }
                 }
             });
     });
+}
+
+template <int TILE_M, int TILE_N>
+void dispatch_r(
+    sycl::queue& q,
+    const float* unary,
+    const int32_t* cand,
+    const int32_t* anchor,
+    const float* hidden,
+    const sycl::half* pred,
+    const sycl::half* succ,
+    float* scores,
+    int n,
+    int k,
+    int r,
+    bool aligned_block_32) {
+    if (r <= 32) {
+        launch_zero_aslm_xmx<TILE_M, TILE_N, 1, true>(
+            q, unary, cand, anchor, hidden, pred, succ, scores, n, k, r, aligned_block_32);
+    } else if (r <= 128) {
+        launch_zero_aslm_xmx<TILE_M, TILE_N, 4, true>(
+            q, unary, cand, anchor, hidden, pred, succ, scores, n, k, r, aligned_block_32);
+    } else if (r <= 256) {
+        launch_zero_aslm_xmx<TILE_M, TILE_N, 8, true>(
+            q, unary, cand, anchor, hidden, pred, succ, scores, n, k, r, aligned_block_32);
+    } else if (r <= 512) {
+        launch_zero_aslm_xmx<TILE_M, TILE_N, 16, true>(
+            q, unary, cand, anchor, hidden, pred, succ, scores, n, k, r, aligned_block_32);
+    } else {
+        launch_zero_aslm_xmx<TILE_M, TILE_N, 16, false>(
+            q, unary, cand, anchor, hidden, pred, succ, scores, n, k, r, aligned_block_32);
+    }
 }
 
 }  // namespace
@@ -393,52 +468,30 @@ void launch_dflash_selector(
         return;
     }
 
-    const bool aligned_fast =
-        ((r & 3) == 0) &&
-        ((reinterpret_cast<uintptr_t>(pred) & 7u) == 0u) &&
-        ((reinterpret_cast<uintptr_t>(succ) & 7u) == 0u) &&
-        ((reinterpret_cast<uintptr_t>(hidden) & 15u) == 0u);
-
-    const int num_k64 = (r + kBK - 1) / kBK;
+    // 16-byte alignment guarantees safe uniform 64B 1D subgroup block reads on every row.
+    const bool aligned_block_32 =
+        ((r & 7) == 0) &&
+        ((reinterpret_cast<uintptr_t>(pred) & 15u) == 0u) &&
+        ((reinterpret_cast<uintptr_t>(succ) & 15u) == 0u) &&
+        ((reinterpret_cast<uintptr_t>(hidden) & 7u) == 0u);
 
     if (k <= 8) {
-        if (num_k64 <= 1) {
-            launch_coop_xmx<1, 1, 1, 1>(
-                q, unary, cand, anchor, hidden, pred, succ, scores, n, k, r, aligned_fast);
-        } else if (num_k64 <= 2) {
-            launch_coop_xmx<1, 1, 2, 1>(
-                q, unary, cand, anchor, hidden, pred, succ, scores, n, k, r, aligned_fast);
-        } else if (num_k64 <= 4) {
-            launch_coop_xmx<1, 1, 4, 1>(
-                q, unary, cand, anchor, hidden, pred, succ, scores, n, k, r, aligned_fast);
-        } else {
-            launch_coop_xmx<1, 1, 8, 1>(
-                q, unary, cand, anchor, hidden, pred, succ, scores, n, k, r, aligned_fast);
-        }
+        dispatch_r<8, 8>(
+            q, unary, cand, anchor, hidden, pred, succ, scores, n, k, r, aligned_block_32);
     } else if (k <= 16) {
-        if (num_k64 <= 1) {
-            launch_coop_xmx<2, 1, 1, 1>(
-                q, unary, cand, anchor, hidden, pred, succ, scores, n, k, r, aligned_fast);
-        } else if (num_k64 <= 2) {
-            launch_coop_xmx<2, 1, 2, 1>(
-                q, unary, cand, anchor, hidden, pred, succ, scores, n, k, r, aligned_fast);
-        } else if (num_k64 <= 4) {
-            launch_coop_xmx<2, 1, 4, 1>(
-                q, unary, cand, anchor, hidden, pred, succ, scores, n, k, r, aligned_fast);
+        if (n <= 40) {
+            // Split M into 2 WGs per position to avoid wave imbalance on 20 Xe2 cores
+            // and raise active subgroup occupancy (64 WGs / 1024 SGs for n=32, r=512).
+            dispatch_r<8, 16>(
+                q, unary, cand, anchor, hidden, pred, succ, scores, n, k, r, aligned_block_32);
         } else {
-            launch_coop_xmx<2, 1, 8, 1>(
-                q, unary, cand, anchor, hidden, pred, succ, scores, n, k, r, aligned_fast);
+            // 64+ WGs / 1024+ SGs already saturate all 20 Xe2 cores with zero duplicate loads.
+            dispatch_r<16, 16>(
+                q, unary, cand, anchor, hidden, pred, succ, scores, n, k, r, aligned_block_32);
         }
     } else {
-        if (num_k64 <= 1) {
-            launch_coop_xmx<2, 2, 1, 2>(
-                q, unary, cand, anchor, hidden, pred, succ, scores, n, k, r, aligned_fast);
-        } else if (num_k64 <= 2) {
-            launch_coop_xmx<2, 2, 2, 2>(
-                q, unary, cand, anchor, hidden, pred, succ, scores, n, k, r, aligned_fast);
-        } else {
-            launch_coop_xmx<2, 2, 4, 2>(
-                q, unary, cand, anchor, hidden, pred, succ, scores, n, k, r, aligned_fast);
-        }
+        // 17 <= k <= 32: 2x2 output tiles (4 WGs per position), each 16x16 with 0 K-loop barriers.
+        dispatch_r<16, 16>(
+            q, unary, cand, anchor, hidden, pred, succ, scores, n, k, r, aligned_block_32);
     }
 }
