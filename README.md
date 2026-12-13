@@ -42,9 +42,13 @@ optimized one) and what was measured**; this page says what is supported and how
   SenseNova-Loop-9B (layers run in a loop inside hyper-connections), LFM3, Inkling 2 Mini (a looped mixture of
   experts without rotary positions), ZAYA1.5-8B-Diffusion (self-speculative diffusion MoE with `--spec single_forward`),
   Nanbeige4.3-3B (looped Llama)
+- ✅ **Document OCR** (**Granite Docling V2 2B**, and any vision-language model) behind the Mistral-compatible OCR API
+  (`POST /v1/ocr`: JSON `document.image_url` data URLs or multipart `file=@page.png`, returning Markdown, raw DocLang
+  XML with `<location>` bounding boxes and OTSL tables, dimensions, and timing stats; optional SSE `stream: true`) as
+  well as OpenAI/vLLM `/v1/chat/completions` (`image_url`)
 - ✅ **Image input** (Gemma 4 E2B / E4B / 12B / 26B-A4B / 31B, MedGemma 2 E4B / 26B-A4B, Qwen3.5 / Qwen3.6 /
-  Qwen3.8, Qwen4-35B-A3B, Qwen3-Omni, Inkling 2 Mini), as base64 `data:` URLs; from a GGUF file with its vision
-  tower's file (`mmproj-*.gguf`) too
+  Qwen3.8, Qwen4-35B-A3B, Qwen3-Omni, Inkling 2 Mini, Granite Docling V2 2B), as base64 `data:` URLs; from a GGUF file
+  with its vision tower's file (`mmproj-*.gguf`) too
 - ✅ **Audio and images in chat**: Qwen3-Omni-30B-A3B's thinker and Gemma 4 12B (text, audio and images in, text
   and tool calls out), as `input_audio` and `image_url` parts
 - ✅ **Speech recognition** (**Cohere Transcribe 2.0 & 2.0 Nano** with built-in 10 ms word/segment timestamps,
@@ -127,6 +131,7 @@ Each model's recipe has its commands and numbers.
 | Inkling-2-Mini Uncensored | language, MoE | `AtomicChat/Inkling-2-Mini-Uncensored-GGUF` | GGUF Q4_K, IQ3_S, IQ2_M | [GGUF](model_recipes.md#inkling-2-mini-uncensored-gguf) |
 | ZAYA1.5-8B-Diffusion | language, MoE, diffusion | `Zyphra/ZAYA1.5-8B-Diffusion` | original, q4 pack | [recipe](model_recipes.md#zaya15-8b-diffusion) |
 | Nanbeige4.3-3B | language (looped) | `Nanbeige/Nanbeige4.3-3B` | original, q4 pack | [recipe](model_recipes.md#nanbeige43-3b) |
+| Granite Docling V2 2B | document OCR (VLM) | `ibm-granite/granite-docling-v2-2b` | original | [recipe](model_recipes.md#granite-docling-v2-2b) |
 | Clef-Flash | decision | `Cloudflare/clef-flash` | original, q8 / q4 pack, GGUF | [recipe](model_recipes.md#clef-flash) |
 | Clef | decision | `ggml-org/Clef-GGUF` (of `Cloudflare/clef`) | GGUF Q4_K_M | [recipe](model_recipes.md#clef) |
 | pplx-decider-flash-v1.2 | decision | `perplexity-ai/pplx-decider-flash-v1.2` | original, q8 / q4 pack | [recipe](model_recipes.md#pplx-decider-flash-v12) |
@@ -686,6 +691,34 @@ curl -s http://127.0.0.1:8080/v1/systemone -H 'Content-Type: application/json' -
   (`--readout openjev | letters`). How each decides, its command and its latency:
   [model_recipes.md](model_recipes.md#decision-models).
 - Without a server, `xpu-serve run <dir> --request request.json` answers one request file and `bench` times one.
+
+### Document OCR (`POST /v1/ocr`)
+
+Any served vision-language model (such as **Granite Docling V2 2B**, Gemma 4, or Qwen3.5/Qwen4-VL) exposes the
+Mistral-compatible `POST /v1/ocr` endpoint alongside `POST /v1/chat/completions`:
+
+```bash
+# Serve directly from Hugging Face
+xpu-serve serve -hf ibm-granite/granite-docling-v2-2b --device GPU --ctx 16384
+
+# 1. Standard Mistral OCR JSON request (base64 data: URL)
+IMG_B64=$(base64 -w0 page.png)
+curl http://localhost:8080/v1/ocr \
+  -H "Content-Type: application/json" \
+  -d "{\"model\":\"granite-docling-v2-2b\",\"document\":{\"type\":\"image_url\",\"image_url\":\"data:image/png;base64,$IMG_B64\"}}"
+
+# 2. Multipart upload shorthand
+curl -F "file=@page.png" http://localhost:8080/v1/ocr
+
+# 3. Task-specific Granite Docling V2 prompts (tables, formulas, detailed picture descriptions)
+curl -F "file=@page.png" -F "prompt=<doclang> [<table>, <formula>]" http://localhost:8080/v1/ocr
+```
+
+The JSON response follows the Mistral OCR schema (`pages[0].index`, `pages[0].markdown`, `pages[0].dimensions`,
+`model`, `usage_info`), and for `granite_docling` also includes `pages[0].doctags` with the raw DocLang XML
+(`<location value="..."/>` bounding boxes and `<otsl>` table markup) while converting it cleanly into Markdown.
+Pass `"stream": true` for SSE `ocr.delta` / `ocr.done` streaming events. Standard OpenAI/vLLM clients can also call
+`POST /v1/chat/completions` with `image_url` data URLs and `"<doclang>"`.
 
 ### Robot policy
 

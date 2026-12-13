@@ -70,6 +70,8 @@ APIs look; the numbers live here.
   - [Qwen3-ASR-0.6B](#qwen3-asr-06b)
 - [Omni models](#omni-models)
   - [Qwen3-Omni-30B-A3B-Instruct](#qwen3-omni-30b-a3b-instruct)
+- [Document OCR](#document-ocr)
+  - [Granite Docling V2 2B](#granite-docling-v2-2b)
 - [Embedding models](#embedding-models)
   - [all-MiniLM-L6-v2](#all-minilm-l6-v2)
   - [bge-small-en-v1.5](#bge-small-en-v15)
@@ -2780,6 +2782,60 @@ its float64 on that prompt (a router's top-8 decided within float32 rounding). A
 invoice: the processor's patches within 6e-8, the vision tower's rows and the last logits at cosine 1, every greedy
 token equal. The q4 pack on the GPU: the audio encoder's rows cosine 1, last logits cosine 0.967 to 0.986 with the same
 top token; its answers are worded otherwise from the first tokens on (both correct).
+
+## Document OCR
+
+### Granite Docling V2 2B
+
+`ibm-granite/granite-docling-v2-2b` (`granite_docling`, Apache-2.0, 2.2B model / 2.68B stored weights including
+separate `lm_head` and 3 MTP heads): converts document page images into **DocLang** XML (headings, reading-order text,
+`<location value="..."/>` 512×512 bounding boxes, `<otsl>` tables, LaTeX formulas, code, and picture captions) and
+clean Markdown via `POST /v1/ocr`.
+
+Architecture: 27-layer SigLIP-style vision tower (`D=1152`, 16 heads, `hd=72`, 512×512 tiles of 16×16 patches with
+aspect-ratio optimal tiling `1..32` / spread rule up to `54` tiles + 512×512 global thumbnail), `pixel_shuffle(2)`
+coarse connector (`256` tokens/tile) with fixed 2D sinusoidal `[columns | rows]` position embeddings and 3 DeepStack
+mergers tapped at layers `[8, 16, 24]`, feeding a 24-layer Granite 4.0 decoder (`D=2048`, GQA `16/4`, `hd=128`,
+SwiGLU `8192`, `embedding_multiplier=12`, `attention_multiplier=1/128`, `residual_multiplier=0.22`,
+`logits_scaling=8.0`, with exact `1/64` SwiGLU `down_proj` prescaling to prevent `f16` GEMM prefill overflow).
+
+**Serve & CLI:**
+
+```bash
+# Serve directly from Hugging Face (f16, ~5.6 GiB VRAM at 16k context)
+xpu-serve serve -hf ibm-granite/granite-docling-v2-2b --device GPU --ctx 16384
+
+# Single-page CLI extraction (raw DocLang on stdout)
+xpu-serve run -hf ibm-granite/granite-docling-v2-2b --device GPU --ctx 16384 \
+  --image page.png --prompt "<doclang>" --temperature 0 --max-tokens 4096
+```
+
+**OCR API (`POST /v1/ocr` — Mistral OCR schema + multipart):**
+
+```bash
+# Standard Mistral OCR JSON (returns pages[0].markdown, pages[0].doctags, dimensions, usage_info)
+IMG_B64=$(base64 -w0 page.png)
+curl http://localhost:8080/v1/ocr \
+  -H "Content-Type: application/json" \
+  -d "{\"model\":\"granite-docling-v2-2b\",\"document\":{\"type\":\"image_url\",\"image_url\":\"data:image/png;base64,$IMG_B64\"}}"
+
+# Multipart file upload shorthand (plus optional task prompts)
+curl -F "file=@page.png" http://localhost:8080/v1/ocr
+curl -F "file=@page.png" -F "prompt=<doclang> [<table>]" http://localhost:8080/v1/ocr
+curl -F "file=@page.png" -F "prompt=<doclang> [<detailed>]" http://localhost:8080/v1/ocr
+```
+
+Supported Granite Docling V2 task prompts: `<doclang>` (full page), `<doclang> [<table>]`,
+`<doclang> [<table>, <formula>]`, `<doclang> [<ocr>, <layout>]`, `<doclang> [<detailed>]` (adds picture descriptions).
+Standard OpenAI/vLLM clients can also call `POST /v1/chat/completions` with `image_url` data URLs.
+
+**Measured on Arc Pro B60** (`docling_technical_report_p1.png`, `1224×1584`, `13` tiles = `3,368` prompt tokens,
+`564` output tokens, `--ctx 16384`, oneAPI 2026.2):
+
+| Precision | Vision encode (13 tiles) | Prefill (`3,368` tok) | Decode (`564` tok) | Total page | VRAM (`16k` ctx) | Parity |
+|---|---|---|---|---|---|---|
+| **`f16` (default)** | **`475–489 ms`** (`37 ms`/tile) | **`6,873–7,755 tok/s`** (`0.43–0.49 s`) | **`98.4–98.6 tok/s`** (`5.71 s`) | **`6.63 s`** | **`5.6 GiB`** (`0.9` vis + `3.8` dec + `0.8` KV) | 100% token-exact vs `f32` & `cpu-ref` |
+| `f32` (`--precision f32`) | `1,808 ms` (`139 ms`/tile) | `2,372 tok/s` (`1.42 s`) | `53.3 tok/s` (`10.6 s`) | `13.8 s` | `11.7 GiB` | exact reference |
 
 ## Embedding models
 

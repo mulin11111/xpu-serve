@@ -11,6 +11,7 @@
 #include "models/embedding.h"
 #include "models/fish_s2/fish_s2.h"
 #include "models/gemma4/gemma4.h"
+#include "models/granite_docling/granite_docling.h"
 #include "models/image_model.h"
 #include "models/kokoro/kokoro.h"
 #include "models/laya/laya.h"
@@ -79,9 +80,10 @@ const MediaEncoder* Model::encoder(Modality m) const {
 }
 
 std::vector<std::string> supported_model_types() {
-    return {"gemma4",      "gemma4_text",  "gemma4_unified",   "inkling2_loop", "lfm3",      "llama",          "nanbeige",
-            "qwen3",       "qwen3_moe",    "qwen3_5",          "qwen3_5_text",  "qwen3_5_moe", "qwen3_5_moe_text",
-            "qwen3_asr",   "qwen3_omni_moe", "qwen4_moe",      "qwen4_moe_text", "sensenova_loop", "zaya"};
+    return {"gemma4",      "gemma4_text",  "gemma4_unified", "granite_docling", "inkling2_loop", "lfm3",
+            "llama",       "nanbeige",     "qwen3",          "qwen3_moe",       "qwen3_5",       "qwen3_5_text",
+            "qwen3_5_moe", "qwen3_5_moe_text", "qwen3_asr",  "qwen3_omni_moe",  "qwen4_moe",     "qwen4_moe_text",
+            "sensenova_loop", "zaya"};
 }
 
 std::unique_ptr<Model> load_model(const std::filesystem::path& dir, const LoadOptions& options) {
@@ -101,6 +103,7 @@ std::unique_ptr<Model> load_model(const std::filesystem::path& dir, const LoadOp
     if (type == "gemma4" || type == "gemma4_text" || type == "gemma4_unified") {
         return gemma4::load(dir, config, options);
     }
+    if (type == "granite_docling") return granite_docling::load(dir, config, options);
     if (type == "qwen3_5" || type == "qwen3_5_text" || type == "qwen3_5_moe" || type == "qwen3_5_moe_text" ||
         type == "sensenova_loop" || type == "qwen4_moe" || type == "qwen4_moe_text") {
         return qwen3_5::load(dir, config, options);

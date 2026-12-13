@@ -17,6 +17,7 @@
 #include "server/decision_handlers.h"
 #include "server/embedding_handlers.h"
 #include "server/image_handlers.h"
+#include "server/ocr_handlers.h"
 #include "server/speech_handlers.h"
 #include "server/openai_format.h"
 #include "server/openai_request.h"
@@ -95,6 +96,7 @@ Handler guarded_anthropic(Handler handler) {
 struct Server::Impl {
     Impl(InferenceService& svc, ServerOptions opts) : service(&svc), options(std::move(opts)) {
         handlers.emplace(svc);
+        if (svc.accepts(Modality::Image)) ocr_handlers.emplace(svc);
         if (svc.transcribes()) transcription_handlers.emplace(svc);
         install_routes();
     }
@@ -138,6 +140,7 @@ struct Server::Impl {
     SpeechService* speech = nullptr;
     const ServerOptions options;
     std::optional<CompletionHandlers> handlers;
+    std::optional<OcrHandlers> ocr_handlers;
     std::optional<TranscriptionHandlers> transcription_handlers;
     std::optional<PolicyHandlers> policy_handlers;
     std::optional<DecisionHandlers> decision_handlers;
@@ -297,6 +300,11 @@ void Server::Impl::install_routes() {
               guarded_anthropic([this](const httplib::Request& req, httplib::Response& res) {
                   handlers->count_tokens(req, res);
               }));
+    if (ocr_handlers) {
+        http.Post("/v1/ocr", guarded([this](const httplib::Request& req, httplib::Response& res) {
+                      ocr_handlers->ocr(req, res);
+                  }));
+    }
     if (transcription_handlers) {
         http.Post("/v1/audio/transcriptions", guarded([this](const httplib::Request& req, httplib::Response& res) {
                       transcription_handlers->transcribe(req, res);

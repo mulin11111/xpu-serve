@@ -64,6 +64,9 @@ struct MediaInput {
     // Each soft token's position from the item's first (an image's (0, row, column)); empty: 0, 1, 2, ... on all
     // three axes. The token after the item takes one past the item's largest position on any axis.
     std::vector<RotaryPosition> positions;
+    // When non-empty, what this item's placeholder expands to in the prompt instead of MediaEncoder::token_run(num_tokens)
+    // (a tiled vision encoder whose prompt interleaves tile marker tokens between runs of soft tokens).
+    std::vector<int32_t> prompt_tokens;
 };
 
 struct GenerateRequest {

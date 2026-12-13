@@ -42,7 +42,8 @@ std::vector<int32_t> expand_media_placeholders(std::span<const int32_t> prompt, 
             fail("media item ", k, " is ", modality_name(item.modality), " but the prompt's placeholder ", k, " is ",
                  modality_name(e->modality()), ": the items must come in the order the messages hold them");
         }
-        const std::vector<int32_t> run = e->token_run(item.num_tokens);
+        const std::vector<int32_t> run =
+            item.prompt_tokens.empty() ? e->token_run(item.num_tokens) : item.prompt_tokens;
         out.insert(out.end(), run.begin(), run.end());
     }
     return out;
@@ -61,22 +62,22 @@ PromptPositions rotary_positions(std::span<const int32_t> item, std::span<const 
             continue;
         }
         const MediaInput& m = media[static_cast<size_t>(item[i])];
-        XS_CHECK(m.positions.empty() || static_cast<int64_t>(m.positions.size()) == m.num_tokens, "a ",
+        if (m.positions.empty()) {
+            const auto p = static_cast<int32_t>(out.next++);
+            out.positions[i] = {p, p, p};
+            continue;
+        }
+        XS_CHECK(static_cast<int64_t>(m.positions.size()) == m.num_tokens, "a ",
                  modality_name(m.modality), " item with ", m.positions.size(), " positions for ", m.num_tokens,
                  " tokens");
         const int64_t r = row[i];
         if (r == 0) base = out.next;
-        const auto r32 = static_cast<int32_t>(r);
-        const RotaryPosition offset =
-            m.positions.empty() ? RotaryPosition{r32, r32, r32} : m.positions[static_cast<size_t>(r)];
+        const RotaryPosition offset = m.positions[static_cast<size_t>(r)];
         for (size_t a = 0; a < 3; ++a) out.positions[i][a] = static_cast<int32_t>(base + offset[a]);
         if (r + 1 == m.num_tokens) {
-            int64_t largest = m.num_tokens - 1;
-            if (!m.positions.empty()) {
-                largest = 0;
-                for (const RotaryPosition& p : m.positions) {
-                    largest = std::max<int64_t>({largest, p[0], p[1], p[2]});
-                }
+            int64_t largest = 0;
+            for (const RotaryPosition& p : m.positions) {
+                largest = std::max<int64_t>({largest, p[0], p[1], p[2]});
             }
             out.next = base + largest + 1;
         }
